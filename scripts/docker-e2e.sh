@@ -41,7 +41,7 @@ cleanup() {
         echo "--- logs ---"; dc logs --no-color --tail=200 || true
     fi
     if [ "${KB_E2E_KEEP:-}" != "1" ]; then
-        dc --profile https down -v --remove-orphans >/dev/null 2>&1 || true
+        dc --profile https --profile reader down -v --remove-orphans >/dev/null 2>&1 || true
         rm -f "$ENVFILE"
     fi
     exit "$status"
@@ -255,6 +255,152 @@ dc up -d
 wait_for kb-provision '^exited 0' 240
 [ "$(kbx a2kb connect obsidian research --show-secret | sed -n 's/^  Access Key ID  *//p')" = "$BEFORE_AK" ] \
     || fail "keys changed on a repeated up"
+
+step "the reader profile: its own read-only keys, a sign-in, healthy on a changed port"
+# Needs agent2reader's image: A2READER_IMAGE (published or already built) or A2READER_SOURCE
+# (a checkout folder or a git URL to build from). Skipped without either.
+if [ -z "${A2READER_IMAGE:-}" ] && [ -z "${A2READER_SOURCE:-}" ]; then
+    echo "skipped: set A2READER_SOURCE or A2READER_IMAGE to test the reader"
+else
+    {
+        echo "COMPOSE_PROFILES=reader"
+        echo "KB_READER_PORT=8790"
+        [ -n "${A2READER_IMAGE:-}" ] && echo "A2READER_IMAGE=$A2READER_IMAGE"
+        [ -n "${A2READER_SOURCE:-}" ] && echo "A2READER_SOURCE='$A2READER_SOURCE'"
+    } >> "$ENVFILE"
+    # --build would build over a published A2READER_IMAGE under that image's own name. The kb
+    # image was built above, and `up` builds a missing reader image from A2READER_SOURCE.
+    if [ -n "${A2READER_IMAGE:-}" ]; then dc up -d; else dc up -d --build; fi
+    wait_for kb-init '^exited 0' 120
+    wait_for seaweedfs 'healthy$' 180
+    wait_for kb-provision '^exited 0' 240
+    # healthy (not only running): the image's healthcheck asks for 127.0.0.1:8780 inside
+    # the container while the host publishes 8790; both must be allowed hosts
+    wait_for reader 'healthy$' 180
+    kbinit sh -c '[ "$(stat -c %a /reader)" = 700 ] && [ "$(stat -c %a /reader/reader.env)" = 600 ]' \
+        || fail "the reader's files are not private"
+    kbinit python3 - <<'PY'
+import json
+d = json.load(open("/s3conf/s3.json"))
+ids = {i["name"]: i["actions"] for i in d["identities"]}
+for kb in ("research", "work"):
+    acts = ids[f"{kb}-reader"]
+    assert sorted({a.split(":")[0] for a in acts}) == ["List", "Read"], acts
+    assert all(a.endswith(f"/kbs/{kb}/*") for a in acts), acts
+print("reader identities ok")
+PY
+    step "the reader's key, from the host: reads its own KB, writes nothing, sees no other KB"
+    # The key is read where the reader itself gets it, and passed on in the environment.
+    READER_ENV=$(kbinit cat /reader/reader.env)
+    renv() { printf '%s\n' "$READER_ENV" | sed -n "s/^$1='\(.*\)'\$/\1/p" | tr -d '\r'; }
+    RAK=$(renv READER_RESEARCH_ACCESS_KEY); RSK=$(renv READER_RESEARCH_SECRET_KEY)
+    [ -n "$RAK" ] && [ -n "$RSK" ] || fail "no reader key for research in reader.env"
+    docker run -i --rm --network host --entrypoint python3 \
+        -e ENDPOINT="$ENDPOINT" -e AK="$RAK" -e SK="$RSK" -e BUCKET="$BUCKET" -e PREFIX="$PREFIX" \
+        agent2kb:local - <<'PY'
+import os
+
+import boto3
+import botocore.exceptions
+from botocore.config import Config
+
+c = boto3.client(
+    "s3", endpoint_url=os.environ["ENDPOINT"], aws_access_key_id=os.environ["AK"],
+    aws_secret_access_key=os.environ["SK"], region_name="us-east-1",
+    config=Config(s3={"addressing_style": "path"}, request_checksum_calculation="when_required",
+                  response_checksum_validation="when_required"),
+)
+B, P = os.environ["BUCKET"], os.environ["PREFIX"]
+
+
+def outcome(call):
+    try:
+        call()
+        return "ok"
+    except botocore.exceptions.ClientError as e:
+        return e.response["Error"]["Code"]
+
+
+page = P + "wiki/index.md"
+# First that the key works at all: a dead key would pass every check below.
+assert outcome(lambda: c.list_objects_v2(Bucket=B, Prefix=P)) == "ok", "list inside the prefix"
+assert outcome(lambda: c.get_object(Bucket=B, Key=page)["Body"].read()) == "ok", "get"
+for what, call in {
+    "put a new page": lambda: c.put_object(Bucket=B, Key=P + "wiki/e2e.md", Body=b"x"),
+    "overwrite a page": lambda: c.put_object(Bucket=B, Key=page, Body=b"x"),
+    "delete a page": lambda: c.delete_object(Bucket=B, Key=page),
+    "list another KB": lambda: c.list_objects_v2(Bucket=B, Prefix="kbs/work/"),
+    "read another KB": lambda: c.get_object(Bucket=B, Key="kbs/work/wiki/index.md"),
+    "list the whole bucket": lambda: c.list_objects_v2(Bucket=B),
+}.items():
+    got = outcome(call)
+    assert got == "AccessDenied", f"{what}: {got}"
+print("reader key scoping ok")
+PY
+    dc exec -T reader sh -c "grep -rqF -- '$ADMIN_SK' /reader 2>/dev/null" \
+        && fail "the admin secret is readable inside reader"
+    dc exec -T reader sh -c 'touch /reader/x 2>/dev/null' && fail "reader can write its config"
+
+    READ=$(kbx a2kb connect reader --show-secret)
+    rfield() { printf '%s\n' "$READ" | sed -n "s/^  $1: *//p" | head -1; }
+    R_URL=$(rfield Address); R_USER=$(rfield User); R_PASS=$(rfield Password)
+    [ "$R_URL" = "http://127.0.0.1:8790" ] || fail "unexpected reader address '$R_URL'"
+    [ -n "$R_USER" ] && [ -n "$R_PASS" ] || fail "a2kb connect reader printed no sign-in"
+    kbx a2kb connect reader | grep -qF -- "$R_PASS" && fail "password printed without --show-secret"
+
+    # What the app does: challenge, sign in, list the KBs, open a catalogue. The password
+    # reaches the script only through its environment.
+    docker run -i --rm --network host --entrypoint python3 \
+        -e R_URL="$R_URL" -e R_USER="$R_USER" -e R_PASS="$R_PASS" agent2kb:local - <<'PY'
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+
+base = os.environ["R_URL"]
+
+
+def http(method, path, body=None, cookie=None):
+    req = urllib.request.Request(base + path, method=method)
+    req.add_header("Origin", base)
+    if cookie:
+        req.add_header("Cookie", cookie)
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, data, timeout=30) as r:
+            return r.status, r.headers, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read()
+
+
+def login(password):
+    _, _, body = http("GET", "/auth/challenge")
+    token = json.loads(body)
+    time.sleep(token.get("min_age_ms", 0) / 1000 + 0.2)
+    return http("POST", "/auth/login", {"username": os.environ["R_USER"], "password": password,
+                                        "website": "", "t": token["t"]})
+
+
+assert http("GET", "/api/kbs")[0] == 401, "the API answered without a sign-in"
+assert login("wrong-" + "x" * 20)[0] == 401, "a wrong password was accepted"
+status, headers, _ = login(os.environ["R_PASS"])
+assert status == 200, f"sign-in failed: {status}"
+cookie = headers["set-cookie"].split(";", 1)[0]
+status, _, body = http("GET", "/api/kbs", cookie=cookie)
+names = sorted(k["name"] for k in json.loads(body)["kbs"])
+assert names == ["research", "work"], names
+status, _, _ = http("GET", "/api/kbs/research/catalog", cookie=cookie)
+assert status == 200, f"catalog: {status}"
+print("reader sign-in and KBs ok")
+PY
+    R_LOG=$(dc logs --no-color reader 2>&1)
+    grep -qF -- "$R_PASS" <<<"$R_LOG" && fail "the reader logged the password"
+    true
+fi
 
 step "the HTTPS Caddyfile is valid"
 dc run --rm --no-deps -e DOMAIN=kb.example.com -e ACME_EMAIL=ops@example.com kb-init

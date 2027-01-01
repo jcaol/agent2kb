@@ -43,6 +43,13 @@ check reads only the start of each archive. The archive is written to a temporar
 place once complete, so an interrupted backup never leaves a truncated archive or replaces a
 good one.
 
+**Empty listings.** When storage lists no files at all, `a2kb backup` writes nothing, prunes
+nothing and exits 1. A refused or wrongly scoped key, or a proxy in front of the storage, can
+produce such a listing; an archive holding nothing would otherwise count towards `--keep`
+and, after a run of such failures, push every real backup out. Pass `--allow-empty` when the
+KB really is empty. Archives that hold no files never count towards `--keep` and are removed
+the next time pruning runs (the archive just written is always kept).
+
 **Identity check.** Every archive contains a manifest (`agent2kb-backup.json`: the source KB's
 name, bucket and prefix, the creation time, file counts and the agent2kb version). `a2kb
 restore` refuses an archive whose KB name or prefix differs from the current KB unless you pass

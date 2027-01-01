@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent2kb"
-version = "0.3.6"
+version = "0.3.8"
 description = "A headless knowledge compiler for agent teams: ingests sources, compiles them into an interlinked Markdown wiki with an LLM, and serves queries over S3-compatible storage."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -91,7 +91,14 @@ a2kb = "agent2kb.main:app"
 include = ["agent2kb*"]
 
 [tool.setuptools.package-data]
-agent2kb = ["scaffold_templates/*.md"]
+agent2kb = [
+    "scaffold_templates/*.md",
+    "sample_kb/README.md",
+    "sample_kb/raw/*.md",
+    "sample_kb/wiki/*.md",
+    "sample_kb/wiki/concepts/*.md",
+    "sample_kb/outputs/*.md",
+]
 
 [tool.ruff]
 line-length = 100

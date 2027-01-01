@@ -261,7 +261,7 @@ class TestQueryLanguagePipeline:
         but before saving (or vice versa), causing the two to diverge.
         """
         self._seed_wiki(mock_s3)
-        canonical_answer = "呢個答案有 [[LLM Overview]] 同埋 English jargon 保持不變。"
+        canonical_answer = "Cette réponse cite [[LLM Overview]] et garde English jargon tel quel."
 
         with patch(
             "agent2kb.compile.compiler.Compiler._call_llm_with_fallback",
@@ -331,13 +331,13 @@ class TestExpansionMode:
         """Long queries with no dict hit should hit the LLM (the case the
         dict-only mode would miss)."""
         engine = QueryEngine(profile=profile, s3=mock_s3, expand_mode="auto")
-        with patch.object(engine, "_llm_expand", return_value=["译文"]) as mock_llm:
+        with patch.object(engine, "_llm_expand", return_value=["traducción"]) as mock_llm:
             extra = engine._expand_cross_language(
                 "what does the new framework do for streaming agents",
                 ["what", "framework", "streaming", "agents", "new"],
             )
         assert mock_llm.called
-        assert "译文" in extra
+        assert "traducción" in extra
 
     def test_llm_mode_always_calls_llm(self, profile, mock_s3):
         engine = QueryEngine(profile=profile, s3=mock_s3, expand_mode="llm")

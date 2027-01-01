@@ -14,6 +14,7 @@ on:
       - docker/**
       - agent2kb/**
       - scripts/**
+      - install.sh
       - pyproject.toml
       - .env.example
       - .github/workflows/docker-e2e.yml
@@ -24,6 +25,7 @@ on:
       - docker/**
       - agent2kb/**
       - scripts/**
+      - install.sh
       - pyproject.toml
       - .env.example
       - .github/workflows/docker-e2e.yml
@@ -55,3 +57,19 @@ jobs:
           curl --version | head -1
       - name: Backend end-to-end
         run: scripts/docker-e2e.sh
+      # As `curl ... | bash` runs it, with this commit tagged as the release it installs. The
+      # image is the one the step above built. Without a login the sample KB can still be searched.
+      - name: One-line install, twice
+        env:
+          AGENT2KB_REPO: ${{ github.workspace }}
+          AGENT2KB_DIR: ${{ runner.temp }}/agent2kb
+        run: |
+          git tag -f "v$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)"
+          bash -s -- --defaults --start < install.sh
+          cd "$AGENT2KB_DIR"
+          docker compose exec -T kb a2kb -p sample query --no-save "codename of the alpha project" \
+            | tee /dev/stderr | grep -q Lantern
+          before=$(sha256sum .env)
+          bash -s -- --defaults --start < install.sh
+          [ "$(sha256sum .env)" = "$before" ]
+          docker compose down -v

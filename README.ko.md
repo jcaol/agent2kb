@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://agent2kb.com"><b>agent2kb.com</b></a> ·
+  <a href="docs/start-here.md"><b>시작하기</b></a> ·
   <a href="#사용해-보기">사용해 보기</a> ·
   <a href="docs/first-run.md">첫 실행</a> ·
   <a href="#agent2kb를-쓰는-이유">agent2kb를 쓰는 이유</a> ·
@@ -94,9 +95,11 @@ Andrej Karpathy의
 [examples/first-note.md](examples/first-note.md)의 샘플로 만들었습니다. vault를 연결하는 방법은
 [docs/obsidian.md](docs/obsidian.md)를 참고하십시오.*
 
-Obsidian은 agent2kb가 문서화하고 권장하는 리더입니다. `[[wikilinks]]`, 그래프, 백링크를
-렌더링하고 Remotely Save 플러그인으로 S3에서 동기화할 수 있기 때문입니다. 파일은 일반
-Markdown이므로 이를 읽을 수 있는 편집기라면 무엇이든 사용할 수 있습니다. 다만 Obsidian 이외의
+Obsidian은 agent2kb가 문서화하고 권장하는 편집기입니다. `[[wikilinks]]`, 그래프, 백링크를
+렌더링하고 Remotely Save 플러그인으로 S3에서 동기화할 수 있기 때문입니다. 아무것도 설치하지 않고
+휴대폰이나 임의의 브라우저에서 읽으려면 **agent2reader**를 추가하십시오. 이는 별도의 웹 앱으로,
+Docker 백엔드가 전용 읽기 전용 키를 사용하여 실행할 수 있습니다([docs/reader.md](docs/reader.md)).
+파일은 일반 Markdown이므로 이를 읽을 수 있는 편집기라면 무엇이든 사용할 수 있습니다. 다만 이 외의
 도구는 S3에서 동기화하는 방법을 별도로 마련해야 하며, 테스트되지 않았습니다.
 
 ### 자동으로 작성되는 새 소식 요약
@@ -145,12 +148,68 @@ compile은 스토리지 옆에서 일정에 따라 실행되므로, 모든 기�
 
 ## 사용해 보기
 
+방법은 두 가지이며, 쉬운 쪽부터 소개합니다. [docs/start-here.md](docs/start-here.md)는 둘을 비교하고
+휴대폰용 브라우저 리더도 설명합니다.
+
+### 가장 쉬운 방법: Docker로 한 줄
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jcaol/agent2kb/main/install.sh | bash
+```
+
+스크립트는 Docker가 준비되었는지 확인하고, 빠진 것이 있으면 무엇인지 정확히 알려 줍니다. 그런 다음
+릴리스 하나를 `~/agent2kb`(또는 지정한 폴더)에 내려받고 몇 가지를 묻습니다. KB 이름, 사용할 LLM,
+언어, 브라우저 리더, 도메인입니다. **매번 Enter를 누르면 제안된 값이 쓰입니다.** 마지막으로 모든 것(S3
+스토리지, compile 일정, KB마다 하나의 MCP 서버)을 시작하고, 답변에 맞는 다음 단계를 명령과 함께
+보여 줍니다. 처음 세 가지는 보통 다음과 같습니다.
+
+```bash
+cd ~/agent2kb
+docker compose exec kb claude auth login          # 최초 1회; API 키나 Ollama를 쓰면 필요 없음
+docker compose exec kb a2kb -p research doctor --read-only    # 모두 정상인지 확인
+docker compose exec kb a2kb -p sample query "What is the codename of the alpha project?"
+```
+
+마지막 명령은 **샘플 KB**에 질문합니다. 가상의 프로젝트이며 페이지가 이미 컴파일되어 있어 바로 볼 것이
+있습니다. `./scripts/docker-setup.sh --next`를 실행하면 이 목록을 다시 볼 수 있습니다.
+
+솔직히 말해 필요한 것은 다음과 같습니다.
+
+- **Docker**(Compose 2.20 이상)**와 git이 있는 컴퓨터**, RAM 2 GB, 디스크 여유 공간 10 GB. Linux용으로
+  만들어졌습니다. Docker Desktop을 쓰는 macOS와 WSL 2 안의 Windows에서도 동작할 것으로 보이지만
+  테스트하지 않았습니다. WSL 2가 없는 Windows는 지원하지 않습니다.
+- **터미널**: 명령을 붙여 넣는 데 씁니다. 그래픽 설치 프로그램은 없습니다.
+- **LLM**: Claude Code 또는 Codex 로그인, API 키(Gemini, Groq, OpenRouter), 또는 같은 컴퓨터의 Ollama.
+- **몇 분의 시간.** 릴리스의 이미지가 아직 게시되지 않은 동안에는 처음 시작할 때 이미지를 빌드합니다.
+  빠른 서버에서 약 5분, 작은 서버나 느린 회선에서는 더 걸립니다. 이후에는 몇 초면 시작됩니다.
+
+실행하기 전에 스크립트를 읽어 보고 싶다면 아래처럼 하십시오. `sudo`를 쓰지 않으며, Docker가 직접
+저장하는 이미지와 볼륨을 제외하면 자기 폴더에만 기록합니다.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/jcaol/agent2kb/main/install.sh
+less install.sh
+bash install.sh          # --help는 옵션 목록; --defaults --start는 질문 없음
+```
+
+첫 설치는 서명이나 체크섬으로 검증되지 않습니다. GitHub와 이 저장소를 신뢰하는 것입니다
+([그 의미](docs/docker.md#what-you-trust)).
+
+같은 줄을 다시 실행하면 업데이트하거나 시작할지 묻습니다. `.env`와 데이터는 그대로 남습니다. 휴대폰,
+HTTPS, 백업 등 나머지는 모두 [docs/docker.md](docs/docker.md)에 있습니다.
+
+### 내 컴퓨터에서 Python으로
+
+Docker 없이 쓰는 명령줄 도구입니다. 스토리지는 직접 준비합니다.
+
 아래 사전 요구 사항이 갖춰지면 첫 페이지까지 몇 분이면 됩니다. 클라우드 계정, 버킷, 키를 만드는
 데는 더 오래 걸리며, 그 방법은 [스토리지 제공자](docs/storage-providers.md)에 설명되어 있습니다.
 
 사전 요구 사항: POSIX 셸이 있는 Linux 또는 macOS(패키지가 선언한 플랫폼이며, Windows는 테스트되지
 않았습니다), `venv` 모듈이 포함된 Python 3.10 이상(Debian과 Ubuntu에서는
-`sudo apt install python3-venv`), 그리고 `git`. 그다음 다음이 필요합니다.
+`sudo apt install python3-venv`), 그리고 `git`. Python 3.10은 지원이 종료되었으며, 일부 의존성(작성
+시점 기준 Pillow와 soupsieve)은 더 최신 버전용으로만 수정 사항을 배포합니다. Python 3.11 이상 또는
+Docker 이미지(Python 3.12)를 권장합니다. 그다음 다음이 필요합니다.
 
 - **스토리지:** S3 호환 버킷과 그 키(AWS S3 및 Cloudflare R2 레시피:
   [스토리지 제공자](docs/storage-providers.md)), 또는 스토리지가 포함된
@@ -159,7 +218,7 @@ compile은 스토리지 옆에서 일정에 따라 실행되므로, 모든 기�
   (`npm i -g @anthropic-ai/claude-code` 후 `claude auth login`, 또는 `npm i -g @openai/codex`
   후 `codex login`), 또는 API 키(Gemini, Groq, OpenRouter), 또는 로컬 Ollama 서버.
 
-### 설치
+#### 설치
 
 agent2kb와 그 의존성이 시스템 Python과 분리되도록 가상 환경에 설치하십시오(많은 Linux
 배포판은 시스템 전역 `pip install`을 `externally-managed-environment` 오류로 거부합니다).
@@ -205,7 +264,7 @@ extra는 조합할 수 있습니다: `python -m pip install ".[mcp,media]"`. Pyt
 `pandoc`을 설치하지 않으므로 시스템 패키지 관리자를 사용하십시오(`apt install ffmpeg pandoc`,
 `brew install ffmpeg pandoc`).
 
-### 첫 KB
+#### 첫 KB
 
 ```bash
 a2kb setup                        # 마법사: 스토리지, LLM, 언어, 개인정보 보호, 첫 KB (notes)
@@ -390,6 +449,10 @@ kbs:
 
 ## 10분 만에 Docker 백엔드 구성하기
 
+[한 줄 설치](#가장-쉬운-방법-docker로-한-줄)가 이 구성을 해 줍니다. 이미 체크아웃이 있다면
+`./scripts/docker-setup.sh`가 같은 질문을 하고(KB, 샘플 KB, LLM, 리더, 도메인) `.env`를 쓴 뒤 스택을
+시작합니다. 직접 하려면:
+
 ```bash
 cp .env.example .env                  # KB 이름 지정 (KB_NAMES=research,work), LLM 선택
 docker compose up -d                  # SeaweedFS (S3) + cron 작업 + MCP 서버; 키는 자동 생성
@@ -404,6 +467,11 @@ KB마다 하나의 읽기 전용 MCP 서버가 생성됩니다. `DOMAIN=kb.examp
 대신 자체 S3 스토리지를 구성할 수도 있습니다. compose 서비스 이름은 `kb`와 `kb-mcp`이며, 그 안의
 명령은 `a2kb`입니다. 단계별 안내, 키 교체, 테스트 기록은 [docs/docker.md](docs/docker.md)에
 있습니다.
+
+선택 사항 두 가지: `.env`에 `COMPOSE_PROFILES=reader`를 넣으면 자체 읽기 전용 키를 가진 브라우저 리더
+**agent2reader**가 추가됩니다(`a2kb connect reader`가 주소와 로그인 정보를 보여 줍니다). 또한 릴리스
+버전은 이미지로 게시되므로(`A2KB_IMAGE=ghcr.io/jcaol/agent2kb:<version>`) 처음 `up`할 때 빌드할
+필요가 없습니다. [docs/reader.md](docs/reader.md)를 보세요.
 
 ## Obsidian 연결
 
@@ -518,12 +586,15 @@ agent2kb는 1.0 이전 릴리스입니다. CLI, 설정 형식, S3 레이아웃�
   AWS, Wasabi는 각 문서를 따르고 있습니다.
 - 이번 릴리스에 대해 실제 HTTPS 인증서를 포함하여 전체 `docker compose` 흐름과 여러 기기에서의
   Obsidian 동기화를 다시 실행(둘 다 이전 버전에서는 사용된 바 있음).
-- 계획하지 않음: 웹 인터페이스(읽기는 Obsidian, CLI 또는 MCP로 합니다)와 에이전트 세션 메모리.
+- 계획하지 않음: agent2kb 자체의 웹 인터페이스(읽기는 Obsidian, 별도의 앱인 agent2reader, CLI 또는
+  MCP로 합니다)와 에이전트 세션 메모리.
 
 ## 문서
 
 | | |
 |---|---|
+| [docs/start-here.md](docs/start-here.md) | 무엇부터 할지: 로컬, Docker 서버, 브라우저 리더 |
+| [docs/reader.md](docs/reader.md) | agent2reader: 브라우저와 휴대폰에서 KB 읽기(읽기 전용 키) |
 | [docs/first-run.md](docs/first-run.md) | 샘플 파일로 해 보는 첫 실행: ingest, compile, query, Obsidian, 복구 |
 | [docs/obsidian.md](docs/obsidian.md) | Obsidian과 Remotely Save: 키, 동기화 방향, 암호화, 타이밍 |
 | [docs/configuration.md](docs/configuration.md) | 설정 파일, KB, admin 역할, `KB_*` 변수, 출력 언어 |

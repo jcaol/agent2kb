@@ -548,14 +548,14 @@ PROMPT_PINS = {
     },
     "zh-TW": {
         "language_instruction": "80872e906b68",
-        "bilingual_wikilink_section": "5e1c66a578ce",
+        "bilingual_wikilink_section": "0a5f92286a3d",
         "slug_shape_hint": "e7fd0536dbf9",
         "concept_language_phrase": "323c3a6489b6",
         "query_expansion_prompt": "9b584fda22ea",
         "health_report_language_clause": "15bde9ffb711",
         "health_report_headings": "456c2b3272e8",
         "digest_language_rule": "429593eb267e",
-        "compile": "bd810ca6a146",
+        "compile": "103f0e03bfac",
         "concept": "f527766efcc8",
     },
     "zh-CN": {
@@ -816,8 +816,9 @@ class TestLanguageTable:
     def test_first_class_languages(self):
         from agent2kb.language import LANGUAGES
 
+        # The order of the table in docs/configuration.md
         assert [e.code for e in LANGUAGES] == [
-            "en", "zh-HK", "yue", "zh-TW", "zh-CN", "ja", "ko", "de", "es", "fr", "pt-BR",
+            "en", "de", "es", "fr", "pt-BR", "ja", "ko", "zh-TW", "zh-HK", "zh-CN", "yue",
         ]
 
     def test_only_traditional_chinese_uses_opencc(self):

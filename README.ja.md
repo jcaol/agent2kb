@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://agent2kb.com"><b>agent2kb.com</b></a> ·
+  <a href="docs/start-here.md"><b>はじめに</b></a> ·
   <a href="#試してみる">試してみる</a> ·
   <a href="docs/first-run.md">初回実行</a> ·
   <a href="#agent2kb-を選ぶ理由">agent2kb を選ぶ理由</a> ·
@@ -89,10 +90,12 @@ Andrej Karpathy の
 残ります。*イラストは [examples/first-note.md](examples/first-note.md) のサンプルから作成したものです。
 Vault の接続方法は [docs/obsidian.md](docs/obsidian.md) を参照してください。*
 
-Obsidian は agent2kb がドキュメント化し推奨しているリーダーです。`[[wikilinks]]`、グラフ、バックリンクを
-表示でき、Remotely Save プラグインで S3 から同期できるためです。ファイルは通常の Markdown なので、
-それを読めるエディタであれば何でも使えます。ただし Obsidian 以外のツールでは S3 から同期する独自の手段が
-必要であり、動作は検証されていません。
+Obsidian は agent2kb がドキュメント化し推奨しているエディタです。`[[wikilinks]]`、グラフ、バックリンクを
+表示でき、Remotely Save プラグインで S3 から同期できるためです。スマートフォンや任意のブラウザーで、何も
+インストールせずに読むには、**agent2reader** を追加してください。これは独立した Web アプリで、Docker
+バックエンドが専用の読み取り専用キーを使って実行できます（[docs/reader.md](docs/reader.md)）。ファイルは通常の
+Markdown なので、それを読めるエディタであれば何でも使えます。ただし、これら以外のツールでは S3 から同期する
+独自の手段が必要であり、動作は検証されていません。
 
 ### 新着内容のまとめを自動で作成
 
@@ -138,12 +141,69 @@ Obsidian でこの構成を運用してきました。現行リリースの手�
 
 ## 試してみる
 
+方法は 2 つあり、簡単なほうから紹介します。[docs/start-here.md](docs/start-here.md) では両者を比較し、
+スマートフォン向けのブラウザーリーダーも説明しています。
+
+### 一番簡単な方法: Docker で 1 行
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jcaol/agent2kb/main/install.sh | bash
+```
+
+スクリプトは Docker の準備ができているかを確認し、足りないものがあれば具体的に示します。次に、リリースを
+1 つ `~/agent2kb`（または指定したフォルダ）にダウンロードし、いくつか質問します。KB の名前、使う LLM、
+言語、ブラウザーリーダー、ドメインです。**どの質問も Enter で提案どおりになります。** 最後にすべて（S3
+ストレージ、コンパイルのスケジュール、KB ごとの MCP サーバー）を起動し、回答に合わせた次の手順をコマンド
+付きで表示します。最初の 3 つはたいてい次のとおりです。
+
+```bash
+cd ~/agent2kb
+docker compose exec kb claude auth login          # 初回のみ。API キーや Ollama なら不要
+docker compose exec kb a2kb -p research doctor --read-only    # すべて正常に動くか
+docker compose exec kb a2kb -p sample query "What is the codename of the alpha project?"
+```
+
+最後のコマンドは**サンプル KB** への質問です。架空のプロジェクトで、ページはコンパイル済みなので、すぐに
+見られるものがあります。`./scripts/docker-setup.sh --next` でこの一覧をもう一度表示できます。
+
+正直に言うと、次のものが必要です。
+
+- **Docker**（Compose 2.20 以降）**と git の入ったマシン**、2 GB の RAM、10 GB の空きディスク。Linux 向けに作られて
+  います。Docker Desktop を使う macOS と、WSL 2 の中の Windows でも動くはずですが、未検証です。WSL 2 の
+  ない Windows には対応していません。
+- **ターミナル**。コマンドを貼り付けます。グラフィカルなインストーラーはありません。
+- **LLM**: Claude Code または Codex のログイン、API キー（Gemini、Groq、OpenRouter）、または同じマシン上の
+  Ollama。
+- **数分の時間。** リリースのイメージがまだ公開されていない間は、最初の起動時にビルドします。高速な
+  サーバーで約 5 分、小さなマシンや遅い回線ではもっとかかります。2 回目以降の起動は数秒です。
+
+実行する前にスクリプトを読みたい場合は、次のようにします。`sudo` は使わず、Docker 自身が保存するイメージと
+ボリュームを除けば、書き込むのは自分のフォルダだけです。
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/jcaol/agent2kb/main/install.sh
+less install.sh
+bash install.sh          # --help でオプション一覧。--defaults --start なら質問なし
+```
+
+初回のインストールは署名でもチェックサムでも検証されません。GitHub とこのリポジトリを信頼することになります
+（[その意味](docs/docker.md#what-you-trust)）。
+
+同じ行をもう一度実行すると、更新か起動を提案します。`.env` とデータはそのまま残ります。スマートフォン、
+HTTPS、バックアップなど、その他すべては [docs/docker.md](docs/docker.md) にあります。
+
+### ご自身のコンピューターで、Python を使う
+
+Docker を使わないコマンドラインツールです。ストレージはご自身で用意します。
+
 以下の前提条件が整っていれば、最初のページは数分で作成できます。クラウドアカウント、バケット、キーの作成には
 もっと時間がかかり、その手順は [ストレージプロバイダ](docs/storage-providers.md) に記載されています。
 
 前提条件: POSIX シェルを備えた Linux または macOS（パッケージが宣言しているプラットフォームです。Windows は
 未検証です）、`venv` モジュール付きの Python 3.10 以降（Debian と Ubuntu では
-`sudo apt install python3-venv`）、および `git`。さらに次のものが必要です。
+`sudo apt install python3-venv`）、および `git`。Python 3.10 はすでにサポートが終了しており、一部の
+依存パッケージ（執筆時点では Pillow と soupsieve）は、より新しいバージョン向けにのみ修正を公開しています。
+Python 3.11 以降、または Docker イメージ（Python 3.12）を推奨します。さらに次のものが必要です。
 
 - **ストレージ:** S3 互換バケットとそのキー（AWS S3 と Cloudflare R2 の手順:
   [ストレージプロバイダ](docs/storage-providers.md)）、またはストレージを含む
@@ -152,7 +212,7 @@ Obsidian でこの構成を運用してきました。現行リリースの手�
   （`npm i -g @anthropic-ai/claude-code` と `claude auth login`、または `npm i -g @openai/codex`
   と `codex login`）、あるいは API キー（Gemini、Groq、OpenRouter）、もしくはローカルの Ollama サーバー。
 
-### インストール
+#### インストール
 
 agent2kb とその依存関係をシステムの Python から分離するため、仮想環境にインストールしてください（多くの
 Linux ディストリビューションは、システム全体への `pip install` を `externally-managed-environment`
@@ -199,7 +259,7 @@ extra は組み合わせられます: `python -m pip install ".[mcp,media]"`。P
 `pandoc` をインストールすることはありません。システムのパッケージマネージャを使ってください
 （`apt install ffmpeg pandoc`、`brew install ffmpeg pandoc`）。
 
-### 最初の KB
+#### 最初の KB
 
 ```bash
 a2kb setup                        # ウィザード: ストレージ、LLM、言語、プライバシー、最初の KB（notes）
@@ -380,6 +440,10 @@ kbs:
 
 ## 10 分で Docker バックエンド
 
+[1 行のインストール](#一番簡単な方法-docker-で-1-行)がこれを用意します。すでにチェックアウトがある場合は、
+`./scripts/docker-setup.sh` が同じ質問をし（KB、サンプル KB、LLM、リーダー、ドメイン）、`.env` を書いて
+スタックを起動します。手作業で行う場合:
+
 ```bash
 cp .env.example .env                  # KB に名前を付け（KB_NAMES=research,work）、LLM を選ぶ
 docker compose up -d                  # SeaweedFS (S3) + cron ジョブ + MCP サーバー。キーは自動生成
@@ -394,6 +458,11 @@ KB ごとに 1 つの読み取り専用 MCP サーバーが生成されます。
 向け）。代わりにご自身の S3 ストレージを設定することもできます。compose のサービス名は `kb` と `kb-mcp`
 で、その中のコマンドは `a2kb` です。手順の詳細、キーのローテーション、テスト記録は
 [docs/docker.md](docs/docker.md) にあります。
+
+オプションが 2 つあります: `.env` に `COMPOSE_PROFILES=reader` を書くと、専用の読み取り専用キーを持つ
+ブラウザーリーダー **agent2reader** が加わります（`a2kb connect reader` でアドレスとサインイン情報を表示）。
+また、リリース版はイメージとして公開されるため（`A2KB_IMAGE=ghcr.io/jcaol/agent2kb:<version>`）、最初の
+`up` でビルドする必要がありません。詳しくは [docs/reader.md](docs/reader.md)。
 
 ## Obsidian を接続する
 
@@ -511,13 +580,15 @@ agent2kb は 1.0 より前のリリースです。CLI、設定形式、S3 レイ
   R2、B2、MinIO、AWS、Wasabi はそれぞれのドキュメントに従っています。
 - このリリースで、実際の HTTPS 証明書を含め、`docker compose` の一連の流れと複数デバイスでの Obsidian
   同期を再実行する（どちらも以前のバージョンでは使用されていました）。
-- 予定していないもの: Web インターフェース（閲覧は Obsidian、CLI または MCP で行います）と、エージェントの
-  セッションメモリ。
+- 予定していないもの: agent2kb 自体の Web インターフェース（閲覧は Obsidian、独立したアプリの agent2reader、
+  CLI または MCP で行います）と、エージェントのセッションメモリ。
 
 ## ドキュメント
 
 | | |
 |---|---|
+| [docs/start-here.md](docs/start-here.md) | 最初に選ぶ道: ローカル、Docker サーバー、ブラウザーリーダー |
+| [docs/reader.md](docs/reader.md) | agent2reader: ブラウザーとスマートフォンで KB を読む（読み取り専用キー） |
 | [docs/first-run.md](docs/first-run.md) | サンプルファイルでの初回実行: 取り込み、コンパイル、クエリ、Obsidian、復旧 |
 | [docs/obsidian.md](docs/obsidian.md) | Obsidian と Remotely Save: キー、同期方向、暗号化、タイミング |
 | [docs/configuration.md](docs/configuration.md) | 設定ファイル、KB、admin ロール、`KB_*` 変数、出力言語 |

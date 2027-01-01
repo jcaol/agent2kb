@@ -123,6 +123,50 @@ class TestBackup:
         assert first.path.read_bytes() == before
         assert not list(d.glob(".a2kb-backup-*"))
 
+    def test_refused_listing_leaves_no_archive(self, kbs, tmp_path):
+        from botocore.exceptions import ClientError
+
+        d = tmp_path / "bk"
+        refused = ClientError({"Error": {"Code": "AccessDenied", "Message": "Access Denied"}},
+                              "ListObjectsV2")
+        with patch.object(kbs["alpha"], "list_keys", side_effect=refused):
+            result = _run(kbs, "alpha", "backup", "--dir", str(d))
+        assert result.exit_code != 0
+        assert B.kb_archives(d, "alpha") == []
+        assert not list(d.glob(".a2kb-backup-*"))
+
+    def test_empty_listing_writes_and_prunes_nothing(self, kbs, tmp_path):
+        d = tmp_path / "bk"
+        for _ in range(2):
+            _run(kbs, "alpha", "backup", "--dir", str(d))
+        before = [a.path for a in B.kb_archives(d, "alpha")]
+        with patch.object(kbs["alpha"], "list_keys", return_value=[]):
+            result = _run(kbs, "alpha", "backup", "--dir", str(d), "--keep", "1")
+        assert result.exit_code == 1
+        assert "--allow-empty" in result.output
+        assert [a.path for a in B.kb_archives(d, "alpha")] == before
+        assert not list(d.glob(".a2kb-backup-*"))
+
+    def test_empty_archives_never_push_real_ones_out(self, kbs, tmp_path):
+        d = tmp_path / "bk"
+        _run(kbs, "alpha", "backup", "--dir", str(d))
+        (real,) = B.kb_archives(d, "alpha")
+        with patch.object(kbs["alpha"], "list_keys", return_value=[]):
+            for _ in range(3):
+                r = _run(kbs, "alpha", "backup", "--dir", str(d), "--keep", "1", "--allow-empty")
+                assert r.exit_code == 0
+        # The real archive survives a run of empty ones; only the newest empty one is kept.
+        names = [a.path for a in B.kb_archives(d, "alpha")]
+        assert real.path in names and len(names) == 2
+        # Runs within one second share a stamp and then sort by their random suffix, so pick
+        # the empty one by name rather than by position.
+        (empty,) = [n for n in names if n != real.path]
+        assert B.holds_no_files(empty) and not B.holds_no_files(real.path)
+        # The next real run removes the empty one and keeps exactly `keep` real archives.
+        assert _run(kbs, "alpha", "backup", "--dir", str(d), "--keep", "1").exit_code == 0
+        left = B.kb_archives(d, "alpha")
+        assert len(left) == 1 and not B.holds_no_files(left[0].path)
+
 
 def _legacy_archive(path, files):
     with tarfile.open(path, "w:gz") as tar:
@@ -318,13 +362,20 @@ class TestRestoreSanitisesMembers:
 
 
 def _named_archive(d, kb_label, stamp, manifest_name):
-    """An archive file named for ``kb_label`` whose manifest records ``manifest_name``."""
+    """An archive file named for ``kb_label`` whose manifest records ``manifest_name``.
+
+    It holds one page besides the manifest: archives with no files do not count towards
+    ``--keep`` (see TestBackup), and these stand for real backups.
+    """
     path = d / f"{kb_label}-wiki-{stamp}-abcdef.tar.gz"
     body = json.dumps({"format": 1, "kb": {"name": manifest_name, "prefix": "x/"}}).encode()
     with tarfile.open(path, "w:gz") as tar:
         info = tarfile.TarInfo(B.MANIFEST_NAME)
         info.size = len(body)
         tar.addfile(info, io.BytesIO(body))
+        page = tarfile.TarInfo("wiki/page.md")
+        page.size = 6
+        tar.addfile(page, io.BytesIO(b"# page"))
     return path
 
 

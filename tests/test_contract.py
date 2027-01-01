@@ -927,4 +927,4 @@ def test_old_profile_gets_default_models_and_privacy_defaults():
     assert p.privacy_mode is False
     assert p.allow_jina_reader is True
     assert p.allow_cloud_vision is True
-    assert p.output_language is None  # None = legacy Cantonese Traditional Chinese
+    assert p.output_language is None  # None = English, the default since 0.3.2

@@ -36,6 +36,14 @@ MANIFEST_FORMAT = 1
 DIR_MODE = 0o700
 FILE_MODE = 0o600
 
+#: An archive larger than this holds at least one file; smaller ones are opened to check.
+_EMPTY_CHECK_BYTES = 16 * 1024
+
+
+class EmptyListing(Exception):
+    """Storage listed no files at all: far more often a fault than an emptied KB."""
+
+
 _LEGACY_RE = re.compile(r"^wiki-(\d{4}-\d{2}-\d{2}-\d{4})\.tar\.gz$")
 _UNSAFE_CHARS = re.compile(r"[^A-Za-z0-9._-]")
 
@@ -112,12 +120,18 @@ def identity(profile) -> dict:
     return {"name": profile.name, "bucket": profile.bucket, "prefix": profile.prefix}
 
 
-def write_archive(s3, profile, out_dir: Path, targets: list[str], include_raw: bool):
+def write_archive(
+    s3, profile, out_dir: Path, targets: list[str], include_raw: bool, allow_empty: bool = False
+):
     """Archive ``targets`` (sub-prefixes) of the KB into a new file in ``out_dir``.
 
     The archive is built in a 0600 temporary file in the same directory and renamed into
     place only once it is complete, so an interrupted run never leaves a truncated
     archive under a real archive name. Returns ``(path, file_count, total_bytes)``.
+
+    When storage lists no files at all, :class:`EmptyListing` is raised and nothing is
+    written, unless ``allow_empty``: an archive holding nothing would otherwise count
+    towards ``--keep`` and could push real backups out.
     """
     ensure_private_dir(out_dir)
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -164,6 +178,8 @@ def write_archive(s3, profile, out_dir: Path, targets: list[str], include_raw: b
                 "files": file_count,
                 "bytes": total_bytes,
             }
+            if file_count == 0 and not allow_empty:
+                raise EmptyListing(", ".join(targets))
             _add_json(tar, MANIFEST_NAME, manifest, mtime)
             fh.flush()
             os.fsync(fh.fileno())
@@ -206,7 +222,24 @@ def _add_json(tar: tarfile.TarFile, name: str, data: dict, mtime: int) -> None:
     tar.addfile(info, io.BytesIO(body))
 
 
-def prune(out_dir: Path, kb_name: str, keep: int) -> tuple[list[Path], list[Path]]:
+def holds_no_files(path: Path) -> bool:
+    """True for an archive that holds nothing but its manifest (``--allow-empty``).
+
+    Only small archives are opened; anything that cannot be read is not called empty, so
+    it is left alone.
+    """
+    try:
+        if path.stat().st_size > _EMPTY_CHECK_BYTES:
+            return False
+        with tarfile.open(path, "r:gz") as tar:
+            return not any(m.isfile() and m.name != MANIFEST_NAME for m in tar.getmembers())
+    except (OSError, tarfile.TarError, EOFError, zlib.error):
+        return False
+
+
+def prune(
+    out_dir: Path, kb_name: str, keep: int, current: Optional[Path] = None
+) -> tuple[list[Path], list[Path]]:
     """Delete this KB's oldest new-format archives beyond ``keep``. Legacy ones are kept.
 
     Returns ``(removed, foreign)``: ``foreign`` are archives whose file name matched but
@@ -217,6 +250,10 @@ def prune(out_dir: Path, kb_name: str, keep: int) -> tuple[list[Path], list[Path
     Every candidate is therefore checked against its manifest (cheap: new archives carry
     an identity manifest as their first member). ``keep`` of 0 or less prunes nothing,
     as before.
+
+    Archives that hold no files never count towards ``keep`` (not even ``current``, the
+    one just written), so they cannot push real backups out; they are removed whenever
+    pruning runs, except ``current``.
     """
     named = kb_archives(out_dir, kb_name)
     if keep <= 0 or len(named) <= keep:
@@ -229,6 +266,12 @@ def prune(out_dir: Path, kb_name: str, keep: int) -> tuple[list[Path], list[Path
         else:
             foreign.append(a.path)
     removed = []
+    empty = [a for a in own if holds_no_files(a.path)]
+    for a in empty:
+        if a.path != current:
+            a.path.unlink()
+            removed.append(a.path)
+    own = [a for a in own if a not in empty]
     for old in own[: max(len(own) - keep, 0)]:
         old.path.unlink()
         removed.append(old.path)

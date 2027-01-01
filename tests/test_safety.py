@@ -12,7 +12,7 @@ from agent2kb.ingest.safety import (
 
 class TestLocalHeuristics:
     def test_clean_url(self):
-        result = check_url("https://github.com/anthropics/claude-code")
+        result = check_url("https://github.com/example-org/example-repo")
         assert not result.is_flagged
         assert result.risk == RiskLevel.CLEAN
 
@@ -122,12 +122,12 @@ class TestRealWorldUrls:
     """Sanity checks for URLs that should pass."""
 
     @pytest.mark.parametrize("url", [
-        "https://github.com/garrytan/gbrain",
+        "https://github.com/example-org/example-repo",
         "https://news.ycombinator.com/item?id=12345",
         "https://arxiv.org/abs/2401.12345",
         "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
         "https://en.wikipedia.org/wiki/Knowledge_base",
-        "https://twitter.com/elonmusk/status/123456",
+        "https://twitter.com/user/status/123456",
         "https://medium.com/@user/article-title-abc123",
     ])
     def test_legitimate_urls_pass(self, url):

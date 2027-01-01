@@ -43,8 +43,8 @@ def s3(profile):
 
 class TestNormalizeUrl:
     @pytest.mark.parametrize("a, b", [
-        ("https://agentusecases.ai/?fbclid=IwdGRjcAU6F9",
-         "https://agentusecases.ai"),
+        ("https://example.org/?fbclid=abc123",
+         "https://example.org"),
         ("https://example.com/post?utm_source=x&utm_medium=y&id=7",
          "https://example.com/post?id=7"),
         ("https://twitter.com/user/status/1?s=20&t=abc",
@@ -140,15 +140,15 @@ class TestClippingImport:
 
 class TestUrlIngestDedup:
     def test_tracking_variant_is_recognised(self, s3, profile):
-        _raw(s3, "20261012-agentusecases-33333333.md", link="https://agentusecases.ai/")
+        _raw(s3, "20261012-example-33333333.md", link="https://example.org/")
         pipe = IngestPipeline(profile=profile, s3=s3, tags=[])
-        found = pipe._find_existing_by_url("https://agentusecases.ai/?fbclid=IwdGRjcAU6")
-        assert found and found.endswith("agentusecases-33333333.md")
+        found = pipe._find_existing_by_url("https://example.org/?fbclid=abc123")
+        assert found and found.endswith("example-33333333.md")
 
     def test_unrelated_url_is_not_matched(self, s3, profile):
-        _raw(s3, "20261012-agentusecases-33333333.md", link="https://agentusecases.ai/")
+        _raw(s3, "20261012-example-33333333.md", link="https://example.org/")
         pipe = IngestPipeline(profile=profile, s3=s3, tags=[])
-        assert pipe._find_existing_by_url("https://agentusecases.ai/pricing") is None
+        assert pipe._find_existing_by_url("https://example.org/pricing") is None
 
 
 class TestPersistedUrlLookup:

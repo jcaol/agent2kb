@@ -20,9 +20,11 @@ While developing, run the code in your checkout (`python -m agent2kb.main ...`) 
 `a2kb` that may be installed elsewhere and configured for real data, and use a scratch `HOME`
 so that your real `~/.kb/config.yaml` is never read.
 
-Python 3.10 or newer. `all` installs every optional provider SDK; the extras are
-listed in `pyproject.toml`. If you work on only one area, `pip install -e ".[dev]"` plus
-the extra for that area is sufficient, because tests that need a missing SDK simulate it.
+Python 3.10 or newer (3.11 or newer recommended: 3.10 is past its end of life, and some
+dependencies publish fixes only for newer versions). `all` installs every optional provider
+SDK; the extras are listed in `pyproject.toml`. If you work on only one area,
+`pip install -e ".[dev]"` plus the extra for that area is sufficient, because tests that need a
+missing SDK simulate it.
 
 ### Integration tests
 
@@ -37,7 +39,13 @@ KB_IT_S3_ENDPOINT=http://127.0.0.1:18333 KB_IT_ACCESS_KEY=<key> KB_IT_SECRET_KEY
 ```
 
 `KB_IT_REGION` and `KB_IT_BUCKET` are optional; the header of
-`tests/integration/test_s3_live.py` has the details.
+`tests/integration/test_s3_live.py` has the details. CI runs them on every push against the
+SeaweedFS image pinned in `docker-compose.yml` (the `integration` job in
+`.github/workflows/ci.yml`). moto is not a substitute: it accepts any signature and any
+bucket name, so `test_short_bucket_name_is_friendly` fails against it.
+
+CI also builds the wheel, checks that every non-Python file under `agent2kb/` is in it, and
+runs `a2kb --version` from a clean install (the `package` job).
 
 ### Docker end-to-end
 
@@ -47,6 +55,12 @@ your real install. It needs Docker with Compose v2 and network access, and is wh
 `.github/workflows/docker-e2e.yml` runs in CI. `KB_E2E_KEEP=1` leaves the stack running for
 inspection. The bootstrap logic behind it is also covered by ordinary unit tests
 (`tests/test_bootstrap.py`, `tests/test_connect.py`), which need no Docker.
+
+The shell scripts are checked with `shellcheck -S warning` in CI. `install.sh` and
+`scripts/docker-setup.sh` must also run with bash 3.2 and the BSD tools of macOS;
+`tests/test_install_script.py` and `tests/test_docker_setup.py` run them with fake `docker`
+commands and look for constructs that do not. The commands they tell people to type are checked
+against the CLI by `tests/test_next_steps.py`.
 
 ## The compatibility contract
 

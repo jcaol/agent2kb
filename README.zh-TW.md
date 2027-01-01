@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://agent2kb.com"><b>agent2kb.com</b></a> ·
+  <a href="docs/start-here.md"><b>從這裡開始</b></a> ·
   <a href="#試用">試用</a> ·
   <a href="docs/first-run.md">首次執行</a> ·
   <a href="#為什麼選擇-agent2kb">為什麼選擇 agent2kb</a> ·
@@ -79,7 +80,7 @@
 
 每個編譯好的頁面都是純 Markdown，附有屬性（`source`、`date`、標籤、`source_kind`）、摘要、結構化的段落與 `[[wikilinks]]`，因此 Obsidian 的關聯圖、反向連結與標籤搜尋開箱即用，而 `index.md` 開頭會有一段「Past 7 days」回顧，列出 KB 這一週學到的內容。尚未解析的連結會保留為幽靈節點（ghost node），直到之後的編譯或 `a2kb stubs` 將其補上。*示意圖根據 [examples/first-note.md](examples/first-note.md) 中的範例製作；連接您的 vault 請參閱 [docs/obsidian.md](docs/obsidian.md)。*
 
-Obsidian 是 agent2kb 文件中說明並推薦的閱讀工具，因為它能呈現 `[[wikilinks]]`、關聯圖與反向連結，並可透過 Remotely Save 外掛從 S3 同步。這些檔案都是一般的 Markdown，因此任何能讀取它們的編輯器都可以使用；不過 Obsidian 以外的工具需要自行處理從 S3 同步的方式，且尚未經過測試。
+Obsidian 是 agent2kb 文件中說明並推薦的編輯器，因為它能呈現 `[[wikilinks]]`、關聯圖與反向連結，並可透過 Remotely Save 外掛從 S3 同步。若要在手機或任何瀏覽器中閱讀而不安裝任何軟體，請加入 **agent2reader**：這是一個獨立的網頁應用程式，Docker 後端可使用其專屬的唯讀金鑰執行它（[docs/reader.md](docs/reader.md)）。這些檔案都是一般的 Markdown，因此任何能讀取它們的編輯器都可以使用；不過上述以外的工具需要自行處理從 S3 同步的方式，且尚未經過測試。
 
 ### 自動為您撰寫的新內容回顧
 
@@ -114,14 +115,56 @@ KB 存放在您的 S3 bucket 中，而不是某一台電腦上，因此同一個
 
 ## 試用
 
+有兩種方式，最簡單的在前。[docs/start-here.md](docs/start-here.md) 比較兩者，並說明給手機使用的瀏覽器閱讀器。
+
+### 最簡單的方式：用 Docker，一行指令
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jcaol/agent2kb/main/install.sh | bash
+```
+
+腳本會檢查 Docker 是否就緒，若有缺少的項目，會明確告訴您缺什麼。接著它會把一個正式版本下載到 `~/agent2kb`（或您指定的資料夾），並詢問幾個問題：KB 的名稱、使用哪個 LLM、語言、瀏覽器閱讀器、網域。**每一題按 Enter 即採用建議值。** 最後它會啟動所有服務（S3 儲存空間、編譯排程、每個 KB 一個 MCP 伺服器），並依照您的回答列出接下來的步驟與指令。前三個通常是：
+
+```bash
+cd ~/agent2kb
+docker compose exec kb claude auth login          # 只需一次；使用 API 金鑰或 Ollama 時不需要
+docker compose exec kb a2kb -p research doctor --read-only    # 一切是否正常？
+docker compose exec kb a2kb -p sample query "What is the codename of the alpha project?"
+```
+
+最後一個指令是向**範例 KB** 提問；它是一個虛構的專案，頁面已經編譯好，因此馬上就有東西可看。`./scripts/docker-setup.sh --next` 會再次顯示這份清單。
+
+老實說，您需要：
+
+- **一台有 Docker**（Compose 2.20 以上）**與 git 的機器**、2 GB 記憶體與 10 GB 可用磁碟空間。這套服務是為 Linux 設計的；使用 Docker Desktop 的 macOS，以及 WSL 2 中的 Windows 應該可以運作，但尚未測試。不支援沒有 WSL 2 的 Windows。
+- **一個終端機**，用來貼上指令。沒有圖形化的安裝程式。
+- **一個 LLM**：Claude Code 或 Codex 登入、一組 API 金鑰（Gemini、Groq、OpenRouter），或同一台機器上的 Ollama。
+- **幾分鐘時間。** 若某個版本尚未發佈映像檔，第一次啟動時會先建置：在快速的伺服器上約 5 分鐘，在較小的機器或較慢的網路上會更久。之後每次啟動只需幾秒。
+
+想先讀過腳本再執行？它不使用 `sudo`，除了 Docker 自己存放的映像檔與 volume 之外，只會寫入自己的資料夾：
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/jcaol/agent2kb/main/install.sh
+less install.sh
+bash install.sh          # --help 會列出選項；--defaults --start 完全不發問
+```
+
+第一次安裝沒有簽章或校驗碼可供驗證：您信任的是 GitHub 與這個儲存庫（[這代表什麼](docs/docker.md#what-you-trust)）。
+
+再次執行同一行指令，它會提議更新或啟動；您的 `.env` 與資料都會保留。手機、HTTPS、備份與其他內容：[docs/docker.md](docs/docker.md)。
+
+### 在自己的電腦上，用 Python
+
+不使用 Docker 的命令列工具。儲存空間由您自備。
+
 備妥下列先決條件後，產生第一個頁面只需要幾分鐘；建立雲端帳號、bucket 與金鑰則需要較長時間，相關說明請見[儲存服務供應商](docs/storage-providers.md)。
 
-先決條件：具備 POSIX shell 的 Linux 或 macOS（套件所宣告支援的平台；Windows 尚未測試）、Python 3.10 以上版本及其 `venv` 模組（Debian 與 Ubuntu 上：`sudo apt install python3-venv`），以及 `git`。接著：
+先決條件：具備 POSIX shell 的 Linux 或 macOS（套件所宣告支援的平台；Windows 尚未測試）、Python 3.10 以上版本及其 `venv` 模組（Debian 與 Ubuntu 上：`sudo apt install python3-venv`），以及 `git`。Python 3.10 已終止支援，部分相依套件（撰寫本文時為 Pillow 與 soupsieve）只為較新的版本發布修正；建議使用 Python 3.11 以上版本，或使用 Docker 映像檔（Python 3.12）。接著：
 
 - **儲存空間：** 一個相容 S3 的 bucket 及其金鑰（AWS S3 與 Cloudflare R2 的設定步驟：[儲存服務供應商](docs/storage-providers.md)），或已內含儲存空間的 [Docker 後端](#10-分鐘架設-docker-後端)。
 - **一個 LLM：** 已安裝並登入的 `claude` 或 `codex` CLI（`npm i -g @anthropic-ai/claude-code` 與 `claude auth login`，或 `npm i -g @openai/codex` 與 `codex login`）；或一組 API 金鑰（Gemini、Groq、OpenRouter）；或一台本機 Ollama 伺服器。
 
-### 安裝
+#### 安裝
 
 請安裝到虛擬環境中，讓 agent2kb 及其相依套件與系統的 Python 分開（許多 Linux 發行版會以 `externally-managed-environment` 錯誤拒絕全系統的 `pip install`）：
 
@@ -160,7 +203,7 @@ python -m pip install ".[mcp]"              # 核心加上供 agent 使用的 MC
 
 extra 可以組合使用：`python -m pip install ".[mcp,media]"`。Python 套件永遠不會安裝 `ffmpeg` 或 `pandoc`；請使用系統的套件管理工具（`apt install ffmpeg pandoc`、`brew install ffmpeg pandoc`）。
 
-### 第一個 KB
+#### 第一個 KB
 
 ```bash
 a2kb setup                        # 精靈：儲存空間、LLM、語言、隱私、您的第一個 KB（notes）
@@ -301,6 +344,8 @@ kbs:
 
 ## 10 分鐘架設 Docker 後端
 
+[一行安裝指令](#最簡單的方式用-docker一行指令)會完成這一切。若您已有 checkout，`./scripts/docker-setup.sh` 會詢問同樣的問題（KB、範例 KB、LLM、閱讀器、網域），寫入 `.env` 並啟動整套服務。或手動進行：
+
 ```bash
 cp .env.example .env                  # 為您的 KB 命名（KB_NAMES=research,work），並選擇 LLM
 docker compose up -d                  # SeaweedFS（S3）+ cron 工作 + MCP 伺服器；金鑰會自動產生
@@ -310,6 +355,8 @@ docker compose exec kb a2kb connect agent research --show-secret      # 含 URL 
 ```
 
 這會產生為每個 KB 各自配發限定範圍金鑰的 S3 儲存空間、bucket、設定檔、cron 排程，以及每個 KB 一個唯讀 MCP 伺服器。設定 `DOMAIN=kb.example.com` 並使用 `--profile https` 即可取得自動化的 HTTPS（供手機上的 Obsidian 與遠端 agent 使用），您也可以改為設定自己的 S3 儲存空間。compose 服務名稱為 `kb` 與 `kb-mcp`；其中的指令是 `a2kb`。完整操作說明、金鑰輪替與測試紀錄請見 [docs/docker.md](docs/docker.md)。
+
+兩個選用功能：在 `.env` 加入 `COMPOSE_PROFILES=reader`，即會加入瀏覽器閱讀器 **agent2reader**，它使用自己的唯讀金鑰（`a2kb connect reader` 會列出網址與登入資訊）；此外，正式版本會發佈為映像檔（`A2KB_IMAGE=ghcr.io/jcaol/agent2kb:<version>`），第一次 `up` 時就不必建置。詳見 [docs/reader.md](docs/reader.md)。
 
 ## 連接 Obsidian
 
@@ -374,12 +421,14 @@ agent2kb 目前是 1.0 之前的版本。CLI、設定格式與 S3 結構已由 c
 - 將套件發佈到 PyPI（在那之前，請從原始碼安裝）。
 - 驗證更多儲存服務供應商：目前只有 SeaweedFS 經過實際伺服器測試，R2、B2、MinIO、AWS 與 Wasabi 則是依照其文件設定。
 - 針對此版本重新執行完整的 `docker compose` 流程，以及在多台裝置上的 Obsidian 同步，包括真實的 HTTPS 憑證（兩者都曾在較早的版本中使用過）。
-- 不在規劃中：網頁介面（閱讀透過 Obsidian、CLI 或 MCP 進行）以及 agent session 記憶。
+- 不在規劃中：agent2kb 本身的網頁介面（閱讀透過 Obsidian、獨立的 agent2reader 應用程式、CLI 或 MCP 進行）以及 agent session 記憶。
 
 ## 文件
 
 | | |
 |---|---|
+| [docs/start-here.md](docs/start-here.md) | 先走哪條路：本機、Docker 伺服器、瀏覽器閱讀器 |
+| [docs/reader.md](docs/reader.md) | agent2reader：在瀏覽器與手機上閱讀 KB，使用唯讀金鑰 |
 | [docs/first-run.md](docs/first-run.md) | 以範例檔進行首次執行：匯入、編譯、查詢、Obsidian、問題排解 |
 | [docs/obsidian.md](docs/obsidian.md) | Obsidian 與 Remotely Save：金鑰、同步方向、加密、時程 |
 | [docs/configuration.md](docs/configuration.md) | 設定檔、KB、admin 角色、`KB_*` 變數、輸出語言 |

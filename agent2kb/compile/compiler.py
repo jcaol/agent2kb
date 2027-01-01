@@ -1417,7 +1417,7 @@ class Compiler:
             pass  # No outputs/ yet — fresh KB.
 
         # Alias merge: collapse "Redis" + "Redis Cluster" into one concept,
-        # collapse "Persistent Memory" + "Persistent Memory / 持久記憶"
+        # collapse "Persistent Memory" + "Persistent Memory / <local name>"
         # into one. Without this, every variant gets its own concept page
         # and the knowledge graph fragments. Canonical name for each
         # cluster is whichever variant collected the most refs (ties

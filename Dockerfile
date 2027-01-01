@@ -82,11 +82,15 @@ RUN chmod 0755 /usr/local/bin/kb-entrypoint /opt/kb/scripts/*.sh
 #             (`a2kb bootstrap init`; mounted only by kb-init and kb-provision)
 #   /s3conf   s3.json for SeaweedFS            /connect  Obsidian keys + MCP tokens for the kb service
 #   /mcpkeys  MCP ports + tokens for kb-mcp    /proxy    generated Caddyfile
+#   /reader   reader.yaml + reader.env for the agent2reader container (reader profile)
 # The claude and codex logins and the kb config live under /home/kb, also a volume.
+# Every volume mount point must be listed here: Docker creates a missing one owned by root,
+# and kb-init (uid 1000) then cannot write into it (tests/test_packaging_files.py checks).
+# uid 1000 is also the reader image's `node` user, which reads /reader (mode 0700, files 0600).
 RUN useradd --create-home --uid 1000 --shell /bin/bash kb \
-    && mkdir -p /data /secrets /s3conf /connect /mcpkeys /proxy \
-    && chown -R kb:kb /data /secrets /s3conf /connect /mcpkeys /proxy /home/kb \
-    && chmod 0700 /secrets /s3conf /connect /mcpkeys
+    && mkdir -p /data /secrets /s3conf /connect /mcpkeys /proxy /reader \
+    && chown -R kb:kb /data /secrets /s3conf /connect /mcpkeys /proxy /reader /home/kb \
+    && chmod 0700 /secrets /s3conf /connect /mcpkeys /reader
 USER kb
 WORKDIR /data
 ENV HOME=/home/kb \
@@ -95,7 +99,8 @@ ENV HOME=/home/kb \
     KB_S3CONF_DIR=/s3conf \
     KB_CONNECT_DIR=/connect \
     KB_MCPKEYS_DIR=/mcpkeys \
-    KB_PROXY_DIR=/proxy
+    KB_PROXY_DIR=/proxy \
+    KB_READER_DIR=/reader
 
 ENTRYPOINT ["kb-entrypoint"]
 CMD ["cron"]

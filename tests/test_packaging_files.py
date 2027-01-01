@@ -126,7 +126,9 @@ def _compose() -> dict:
 
 def test_compose_file_parses_with_every_service():
     services = _compose()["services"]
-    assert set(services) == {"kb-init", "seaweedfs", "kb-provision", "kb", "kb-mcp", "caddy"}
+    assert set(services) == {
+        "kb-init", "seaweedfs", "kb-provision", "kb", "kb-mcp", "reader", "caddy"
+    }
 
 
 def test_compose_startup_order():
@@ -153,6 +155,22 @@ def test_seaweedfs_loads_the_generated_identities_and_restarts_on_new_kbs():
     # KB_NAMES in its environment is what makes `up -d` recreate it after editing .env
     assert "KB_NAMES" in s["environment"]
     assert "kb-s3conf:/s3conf:ro" in s["volumes"]
+
+
+def test_reader_and_caddy_are_recreated_when_kb_init_rewrites_their_config():
+    """Compose recreates a container only when its definition changes, and both read the files
+    kb-init writes only at start: without these the old allow_hosts or Caddyfile stays loaded."""
+    s = _compose()["services"]
+    names = {"DOMAIN", "KB_NAMES", "KB_SAMPLE", "KB_PUBLIC_HOST", "KB_READER_PORT",
+             "KB_PUBLIC_READER_URL", "COMPOSE_PROFILES"}
+    for service in ("reader", "caddy"):
+        env = s[service]["environment"]
+        assert names <= set(env), service
+        # really built from .env, with the default kb-init sees
+        for name in env:
+            assert env[name].startswith(f"${{{name}:-"), (service, name)
+            assert env[name] == s["kb-init"]["environment"][name], (service, name)
+    assert {"KB_MCP_KBS", "ACME_EMAIL"} <= set(s["caddy"]["environment"])  # in the Caddyfile
 
 
 def test_only_the_bootstrap_services_can_read_the_admin_key():
@@ -192,11 +210,25 @@ def test_no_secrets_in_the_compose_file_or_the_dockerfile():
 
 
 def test_dockerfile_prepares_volume_directories_for_the_kb_user():
+    """A named volume mounted where the image has no directory is created owned by root, and
+    the kb user (uid 1000) then cannot write there: kb-init failed exactly so on /reader."""
     dockerfile = (ROOT / "Dockerfile").read_text()
-    assert re.search(r"mkdir -p /data /secrets /s3conf /connect /mcpkeys /proxy", dockerfile)
-    assert "chown -R kb:kb /data /secrets /s3conf /connect /mcpkeys /proxy" in dockerfile
-    for var in ("KB_SECRETS_DIR", "KB_S3CONF_DIR", "KB_CONNECT_DIR", "KB_MCPKEYS_DIR"):
+    mkdir = re.search(r"mkdir -p (/data [^&\n]+)", dockerfile).group(1).split()
+    chown = re.search(r"chown -R kb:kb ([^&\n]+)", dockerfile).group(1).split()
+    s = _compose()["services"]
+    kb_image = [n for n, svc in s.items() if str(svc.get("image", "")).startswith("${A2KB_IMAGE")]
+    assert {"kb-init", "kb-provision", "kb", "kb-mcp"} <= set(kb_image)
+    for name in kb_image:
+        for volume in s[name].get("volumes", []):
+            target = volume.split(":")[1]
+            if target == "/home/kb":  # useradd --create-home makes it
+                continue
+            assert target in mkdir and target in chown, (name, target)
+    for var in ("KB_SECRETS_DIR", "KB_S3CONF_DIR", "KB_CONNECT_DIR", "KB_MCPKEYS_DIR",
+                "KB_READER_DIR"):
         assert var in dockerfile
+    # The reader image runs as node (uid 1000) and reads the 0600 files kb-init writes there.
+    assert "--uid 1000" in dockerfile
 
 
 def test_entrypoint_generates_a_crontab_unless_one_is_mounted():
@@ -253,6 +285,10 @@ def test_e2e_script_checks_what_the_docs_promise():
         "docker compose",
         "KB_NAMES=research work",
         "caddy",
+        "a2kb connect reader",
+        "COMPOSE_PROFILES=reader",
+        "wait_for reader 'healthy$'",
+        "reader key scoping ok",
     ):
         assert needle in text or needle.replace("docker compose", "dc ") in text, needle
 
@@ -276,6 +312,24 @@ def test_cron_compile_wrapper_is_strict_and_logs_the_failure(tmp_path):
     assert "compile done (exit: 1)" in log
 
 
+@pytest.mark.parametrize("code", [0, 3])
+def test_cron_backup_wrapper_logs_and_propagates_the_exit_code(tmp_path, code):
+    import os
+    import subprocess
+
+    fake = tmp_path / "a2kb"
+    fake.write_text(f'#!/usr/bin/env bash\necho "args: $*"\nexit {code}\n')
+    fake.chmod(0o755)
+    proc = subprocess.run(
+        ["bash", str(ROOT / "scripts/kb-cron-backup.sh"), str(tmp_path), "notes"],
+        env={**os.environ, "A2KB_BIN": str(fake)}, capture_output=True, text=True,
+    )
+    log = (tmp_path / "kb-backup.log").read_text()
+    assert proc.returncode == code
+    assert "args: -p notes backup" in log
+    assert f"backup done (exit: {code})" in log
+
+
 def test_cla_workflow_is_pinned_and_never_runs_pull_request_code():
     # pull_request_target runs with a write token: checking out the PR would run untrusted code.
     wf = yaml.safe_load((ROOT / ".github/workflows/cla.yml").read_text())
@@ -287,6 +341,63 @@ def test_cla_workflow_is_pinned_and_never_runs_pull_request_code():
     assert not any("checkout" in u for u in uses) and not any("run" in s for s in steps)
     assert "CLA.md" in steps[0]["with"]["path-to-document"]
     assert (ROOT / "CLA.md").exists()
+
+
+def _image_steps() -> list[dict]:
+    wf = yaml.safe_load((ROOT / ".github/workflows/image.yml").read_text())
+    return wf["jobs"]["image"]["steps"]
+
+
+def _version() -> str:
+    return re.search(r'^version = "(.+)"$', (ROOT / "pyproject.toml").read_text(), re.M).group(1)
+
+
+def test_image_workflow_publishes_only_for_a_pushed_tag():
+    """A run by hand never pushes, not even one started on a tag."""
+    steps = _image_steps()
+    want = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')"
+    by_action = {s["uses"].split("@")[0]: s for s in steps if "uses" in s}
+    assert by_action["docker/login-action"]["if"] == want
+    assert by_action["actions/attest-build-provenance"]["if"] == want
+    assert by_action["docker/build-push-action"]["with"]["push"] == f"${{{{ {want} }}}}"
+    assert all(re.search(r"@[0-9a-f]{40}\b", s["uses"]) for s in steps if "uses" in s)
+    assert not any("${{" in s.get("run", "") for s in steps)  # values go through env:
+
+
+def test_image_workflow_refuses_a_tag_that_is_not_the_version():
+    import os
+    import subprocess
+
+    steps = _image_steps()
+    (check,) = [s for s in steps if "TAG" in s.get("env", {})]
+    assert check["env"]["TAG"] == "${{ github.ref_name }}"
+    names = [s.get("uses", "").split("@")[0] for s in steps]
+    assert steps.index(check) < names.index("docker/login-action")
+
+    def run(tag: str) -> int:
+        return subprocess.run(
+            ["bash", "-e", "-c", check["run"]], cwd=ROOT, env={**os.environ, "TAG": tag},
+            capture_output=True,
+        ).returncode  # fmt: skip
+
+    assert run(f"v{_version()}") == 0
+    for tag in (_version(), f"v{_version()}.1", "v0.0.1", ""):
+        assert run(tag) != 0, tag
+
+
+def test_versions_named_in_several_files_agree():
+    import agent2kb
+    from agent2kb.scaffold import TEMPLATE_VERSION
+
+    compose = (ROOT / "docker-compose.yml").read_text()
+    example = (ROOT / ".env.example").read_text()
+    script = (ROOT / "scripts/docker-setup.sh").read_text()
+    reader = re.search(r'^A2READER_VERSION="(.+)"$', script, re.M).group(1)
+    assert re.findall(r"\$\{A2READER_SOURCE:-\S+#v([^}]+)\}", compose) == [reader]
+    assert re.findall(r"A2READER_SOURCE=\S+#v(\S+)", example) == [reader]
+    assert re.findall(r"A2READER_IMAGE=\S+:(\S+)", example) == [reader]
+    assert re.findall(r"A2KB_IMAGE=\S+:(\S+)", example) == [_version()]
+    assert agent2kb.__version__ == TEMPLATE_VERSION == _version()
 
 
 def test_supercronic_is_started_by_absolute_path():

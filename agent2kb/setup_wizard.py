@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-import click
 import typer
 from rich.markup import escape
 
@@ -21,14 +20,12 @@ from agent2kb.config import default_user_config_path
 from agent2kb.config_v2 import ConfigError
 from agent2kb.errors import translate
 from agent2kb.models import LOCAL_DEFAULT_MODELS, LLMProvider, ProfileConfig
+from agent2kb.pasteable import a2kb as a2kb_start
+from agent2kb.pasteable import argument, command, in_text, shown
 from agent2kb.s3_client import S3Client
 
 # Prefix the wizard probes with before any KB exists (S3Client wants a non-empty one).
 _PROBE_PREFIX = "kbs/"
-
-
-def _choice(options: list[str]) -> click.Choice:
-    return click.Choice(options)
 
 
 # ─── storage presets ─────────────────────────────────────────────────
@@ -189,25 +186,25 @@ def target_path(config_file: Optional[Path], *, interactive: bool, console) -> P
         return path
     alt = path.with_name("config-v2.yaml")
     msg = (
-        f"{path} is an old-format config (profiles:). agent2kb will not rewrite it, so your "
+        f"{shown(path)} is an old-format config (profiles:). agent2kb will not rewrite it, so your "
         "existing knowledge bases keep working unchanged."
     )
     if not interactive:
         raise SetupAbort(
             f"{msg}\nWrite the new file elsewhere instead, e.g. "
-            f"KB_CONFIG={alt} a2kb setup --non-interactive ..."
+            + in_text("KB_CONFIG={} a2kb setup --non-interactive ...", alt, ticks=False)
         )
     _say(console, f"[yellow]![/yellow] {escape(msg)}")
-    if not typer.confirm(f"Create the new config at {alt} instead?", default=True):
+    if not typer.confirm(f"Create the new config at {shown(alt)} instead?", default=True):
         raise SetupAbort("Nothing written.")
     if alt.exists():
         raise SetupAbort(
-            f"{alt} already exists; pick another path with KB_CONFIG=<path> a2kb setup."
+            f"{shown(alt)} already exists; pick another path with KB_CONFIG=<path> a2kb setup."
         )
     _say(
         console,
-        f"[dim]Use it with: export KB_CONFIG={escape(str(alt))}  (while set, a2kb reads that "
-        f"file instead of {escape(str(path))})[/dim]",
+        f"[dim]Use it with: {escape(in_text('export KB_CONFIG={}', alt, ticks=False))}  "
+        f"(while set, a2kb reads that file instead of {escape(shown(path))})[/dim]",
     )
     return alt
 
@@ -221,6 +218,19 @@ def _ask(text: str, *, default: Optional[str] = None, interactive: bool = True) 
     return typer.prompt(text, default=default, prompt_suffix=": ")
 
 
+def _ask_choice(question: str, options: list[str], *, default: str) -> str:
+    """One of ``options`` (case-sensitive), asked again until the answer is one of them.
+
+    Checked here and not with ``type=click.Choice(...)``: typer carries its own copy of click,
+    and since 0.29 it fails on a type object from the real one.
+    """
+    while True:
+        answer = typer.prompt(question, default=default)
+        if answer in options:
+            return answer
+        typer.echo(f"Error: {answer!r} is not one of {', '.join(map(repr, options))}.")
+
+
 def ask_storage(opts: SetupOptions, *, interactive: bool, console) -> dict:
     """Build the ``storage:`` block from flags and (interactively) prompts."""
     preset_key = opts.preset
@@ -232,7 +242,7 @@ def ask_storage(opts: SetupOptions, *, interactive: bool, console) -> dict:
             _say(console, "Any S3-compatible bucket works. Pick the closest match:")
             for key, p in PRESETS.items():
                 _say(console, f"  [cyan]{key:<10}[/cyan] {p.label}")
-            preset_key = typer.prompt("Storage", type=_choice(list(PRESETS)), default="aws")
+            preset_key = _ask_choice("Storage", list(PRESETS), default="aws")
     if preset_key not in PRESETS:
         raise SetupAbort(
             f"Unknown storage preset '{preset_key}'. Use one of: {', '.join(PRESETS)}."
@@ -478,7 +488,7 @@ def ask_llm(opts: SetupOptions, *, interactive: bool, console) -> dict:
             _say(console, f"  [cyan]{key:<11}[/cyan] {mark}")
         default = next((k for k in LLM_CHOICES if found.get(k, ("",))[0] == "ok"), "claude")
         while True:
-            choice = typer.prompt("LLM", type=_choice(list(LLM_CHOICES)), default=default)
+            choice = _ask_choice("LLM", list(LLM_CHOICES), default=default)
             if _backend_ready(choice, found, console):
                 break
             default = choice
@@ -823,11 +833,14 @@ def run_setup(
 
     conflicts = stored_conflicts(raw, path, opts) if existing else []
     if conflicts:
-        alt = path.with_name("config-v2.yaml") if path.name != "config-v2.yaml" else "<other path>"
+        separate = "KB_CONFIG=<other path> a2kb setup ..."
+        if path.name != "config-v2.yaml":
+            alt = path.with_name("config-v2.yaml")
+            separate = in_text("KB_CONFIG={} a2kb setup ...", alt, ticks=False)
         raise SetupAbort(
             "; ".join(conflicts) + ".\n"
-            f"Edit {path} by hand to change those settings, or write a separate file: "
-            f"KB_CONFIG={alt} a2kb setup ..."
+            f"Edit {shown(path)} by hand to change those settings, or write a separate file: "
+            f"{separate}"
         )
 
     # 1. Gather and validate everything (no side effects yet).
@@ -884,3 +897,48 @@ def run_setup(
         base_raw=base,
     )
     return path, profile
+
+
+def next_steps(
+    kb: str, *, config_path: Optional[Path] = None, sample_file: bool = False
+) -> list[str]:
+    """What to do after ``a2kb setup``, in order, as plain lines (also ``a2kb setup --next``).
+
+    ``config_path`` is given when the config is not in its default place, and is then part of
+    each command; ``sample_file`` says that examples/first-note.md is in this folder.
+    Raises ``NotPasteable`` when the name or the path cannot be part of a command to copy.
+    ``tests/test_next_steps.py`` checks every command here against the CLI.
+    """
+    start, at = a2kb_start(config_path)
+    base = command(start, *at)
+    a2kb = f"{base} {command('-p {}', kb)}"
+    if sample_file:
+        first = "Add a first source: the short example file that is in this folder"
+        source = "--file examples/first-note.md"
+        question = "What is the codename of the alpha project?"
+    else:
+        first = "Add a first source, any web page or file (--file <path>)"
+        source = "--url https://en.wikipedia.org/wiki/Knowledge_base"
+        question = "What is a knowledge base?"
+    return [
+        "What next",
+        "",
+        f"1. {first}:",
+        f"     {a2kb} ingest {source}",
+        "",
+        "2. Turn it into a wiki page (this uses the LLM):",
+        f"     {a2kb} compile",
+        "",
+        "3. Ask a question; the answer names its sources:",
+        f'     {a2kb} query "{question}"',
+        "",
+        "4. Connect Obsidian and your AI agent (add --show-secret to see the key):",
+        f"     {base} connect obsidian {argument(kb)}",
+        f"     {base} connect agent {argument(kb)}",
+        "",
+        "5. Let new sources compile by themselves: add the cron lines in docs/project-workflow.md.",
+        "",
+        f"Something wrong?  {a2kb} doctor",
+        "Help:             docs/start-here.md, docs/first-run.md",
+        f"This list again:  {base} setup --next",
+    ]

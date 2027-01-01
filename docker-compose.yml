@@ -6,6 +6,7 @@
 #   docker compose exec kb a2kb connect obsidian research   # Remotely Save settings
 #   docker compose exec kb a2kb connect agent research --show-secret   # `claude mcp add ...` + token
 #   docker compose exec kb claude auth login              # once, if KB_LLM=claude
+#   docker compose exec kb a2kb connect reader --show-secret   # with COMPOSE_PROFILES=reader
 #
 # What `up` does, in order:
 #   kb-init       generates the S3 keys, MCP tokens (and the Caddyfile) into the kb-secrets volume
@@ -13,7 +14,13 @@
 #   kb-provision  creates the bucket, the kb config and every KB in KB_NAMES (add-only)
 #   kb            cron: compile, lint, backup, stubs for each KB
 #   kb-mcp        one MCP server per KB over HTTP, each with its own token
-#   caddy         HTTPS for s3.<DOMAIN> and mcp.<DOMAIN> (only with --profile https)
+#   reader        agent2reader: your KBs in a browser, read-only keys (only with the reader
+#                 profile: COMPOSE_PROFILES=reader in .env)
+#   caddy         HTTPS for s3.<DOMAIN>, mcp.<DOMAIN> and read.<DOMAIN> (only with --profile https)
+#
+# Images: built here by default (the reader from A2READER_SOURCE). A2KB_IMAGE and
+# A2READER_IMAGE=ghcr.io/jcaol/...:<version> in .env use published ones instead
+# (`docker compose pull`); see docs/docker.md and docs/reader.md.
 
 name: agent2kb
 
@@ -23,9 +30,22 @@ x-kb: &kb
     args:
       KB_EXTRAS: ${KB_EXTRAS:-all}
       INSTALL_CLIS: ${INSTALL_CLIS:-1}
-  image: agent2kb:local
+  # A published image (A2KB_IMAGE) is pulled; without one, this checkout is built.
+  image: ${A2KB_IMAGE:-agent2kb:local}
   environment: &kb-env
     TZ: ${TZ:-UTC}
+
+# kb-init writes the config files of reader and caddy from these. The two services do not read
+# the variables: having them in their definition is what makes `docker compose up -d` recreate
+# the containers, so that they load the new files, after one of them is edited in .env.
+x-proxy-env: &proxy-env
+  DOMAIN: ${DOMAIN:-}
+  KB_NAMES: ${KB_NAMES:-research}
+  KB_SAMPLE: ${KB_SAMPLE:-}
+  KB_PUBLIC_HOST: ${KB_PUBLIC_HOST:-}
+  KB_READER_PORT: ${KB_READER_PORT:-8780}
+  KB_PUBLIC_READER_URL: ${KB_PUBLIC_READER_URL:-}
+  COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
 
 services:
   # One-shot, every time `up` runs: create what is missing in the secrets volume. Never
@@ -37,11 +57,18 @@ services:
     environment:
       <<: *kb-env
       KB_NAMES: ${KB_NAMES:-research}
+      KB_SAMPLE: ${KB_SAMPLE:-}
       KB_MCP_KBS: ${KB_MCP_KBS:-}
       KB_BUCKET_NAME: ${KB_BUCKET_NAME:-kb-data}
       KB_S3_MODE: ${KB_S3_MODE:-bundled}
       DOMAIN: ${DOMAIN:-}
       ACME_EMAIL: ${ACME_EMAIL:-}
+      # The reader profile: read-only keys, a sign-in and the reader's config (kb-reader volume)
+      COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
+      KB_READER_PORT: ${KB_READER_PORT:-8780}
+      KB_PUBLIC_HOST: ${KB_PUBLIC_HOST:-}
+      KB_PUBLIC_READER_URL: ${KB_PUBLIC_READER_URL:-}
+      KB_S3_INTERNAL_ENDPOINT: ${KB_S3_INTERNAL_ENDPOINT:-}
     volumes:
       # the only service that writes keys; it also runs `a2kb bootstrap rotate|revoke`
       - kb-secrets:/secrets
@@ -49,10 +76,11 @@ services:
       - kb-connect:/connect
       - kb-mcpkeys:/mcpkeys
       - kb-proxy:/proxy
+      - kb-reader:/reader
 
-  # SeaweedFS reads its identities only when it starts. KB_NAMES is passed in below solely
-  # so that editing it in .env makes `docker compose up -d` recreate this container (after
-  # kb-init has written the new identities); SeaweedFS itself ignores the variable.
+  # SeaweedFS reads its identities only when it starts. KB_NAMES and COMPOSE_PROFILES are
+  # passed in below solely so that editing them in .env makes `docker compose up -d` recreate
+  # this container (after kb-init has written the new identities); SeaweedFS ignores them.
   seaweedfs:
     image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
     restart: unless-stopped
@@ -67,7 +95,10 @@ services:
       -s3.config=/s3conf/s3.json -master.volumeSizeLimitMB=1024
     environment:
       KB_NAMES: ${KB_NAMES:-research}
+      KB_SAMPLE: ${KB_SAMPLE:-}
       KB_BUCKET_NAME: ${KB_BUCKET_NAME:-kb-data}
+      # Same reason: turning the reader profile on adds its keys
+      COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
     volumes:
       - seaweed-data:/data
       - kb-s3conf:/s3conf:ro
@@ -95,6 +126,7 @@ services:
     environment:
       <<: *kb-env
       KB_NAMES: ${KB_NAMES:-research}
+      KB_SAMPLE: ${KB_SAMPLE:-}
       KB_BUCKET_NAME: ${KB_BUCKET_NAME:-kb-data}
       KB_S3_MODE: ${KB_S3_MODE:-bundled}
       KB_LLM: ${KB_LLM:-}            # unset: claude (new config only; not compared)
@@ -128,6 +160,7 @@ services:
     environment:
       <<: *kb-env
       KB_NAMES: ${KB_NAMES:-research}
+      KB_SAMPLE: ${KB_SAMPLE:-}
       KB_MCP_KBS: ${KB_MCP_KBS:-}
       KB_CRON_DIGEST: ${KB_CRON_DIGEST:-}
       # What `a2kb connect` prints for devices outside Docker
@@ -135,7 +168,9 @@ services:
       KB_PUBLIC_HOST: ${KB_PUBLIC_HOST:-}
       KB_PUBLIC_S3_URL: ${KB_PUBLIC_S3_URL:-}
       KB_PUBLIC_MCP_URL: ${KB_PUBLIC_MCP_URL:-}
+      KB_PUBLIC_READER_URL: ${KB_PUBLIC_READER_URL:-}
       KB_S3_PORT: ${KB_S3_PORT:-8333}
+      KB_READER_PORT: ${KB_READER_PORT:-8780}
     # For KB_LLM=ollama running on the Docker host (Linux needs this mapping)
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -168,6 +203,7 @@ services:
     environment:
       <<: *kb-env
       KB_NAMES: ${KB_NAMES:-research}
+      KB_SAMPLE: ${KB_SAMPLE:-}
       KB_MCP_KBS: ${KB_MCP_KBS:-}
       KB_MCP_ALLOW_LLM: ${KB_MCP_ALLOW_LLM:-}
       KB_MCP_ALLOW_WRITE: ${KB_MCP_ALLOW_WRITE:-}
@@ -190,9 +226,39 @@ services:
     ports:
       - "${KB_BIND:-127.0.0.1}:8765-8774:8765-8774"
 
-  # Automatic HTTPS: s3.<DOMAIN> -> SeaweedFS, mcp.<DOMAIN>/<kb>/mcp -> that KB's MCP server.
+  # agent2reader: the KBs in a browser (phone or desktop, installable, works offline), signed
+  # in. Its own image (its own repository); it gets only read-only keys and a password hash,
+  # from the kb-reader volume that kb-init writes. Turn it on with COMPOSE_PROFILES=reader in
+  # .env, then `docker compose exec kb a2kb connect reader --show-secret`.
+  reader:
+    profiles: ["reader"]
+    image: ${A2READER_IMAGE:-agent2reader:local}
+    # When that image is neither on this machine nor in a registry, `up` builds it from
+    # agent2reader's source: a git URL with a tag, or a local checkout (A2READER_SOURCE).
+    build:
+      context: ${A2READER_SOURCE:-https://github.com/jcaol/agent2reader.git#v0.3.4}
+    restart: unless-stopped
+    depends_on:
+      kb-provision:
+        condition: service_completed_successfully
+    command: ["--config", "/reader/reader.yaml"]
+    environment:
+      <<: *proxy-env
+      KB_S3_INTERNAL_ENDPOINT: ${KB_S3_INTERNAL_ENDPOINT:-}
+    volumes:
+      - kb-reader:/reader:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      # Loopback by default; other devices need HTTPS for the sign-in (the https profile).
+      - "${KB_BIND:-127.0.0.1}:${KB_READER_PORT:-8780}:8780"
+
+  # Automatic HTTPS: s3.<DOMAIN> -> SeaweedFS, mcp.<DOMAIN>/<kb>/mcp -> that KB's MCP server,
+  # read.<DOMAIN> -> the reader (when its profile is on).
   # Start with `docker compose --profile https up -d` (or COMPOSE_PROFILES=https in .env);
-  # needs DOMAIN, DNS records for s3.<DOMAIN> and mcp.<DOMAIN>, and ports 80 and 443 open.
+  # needs DOMAIN, DNS records for s3.<DOMAIN> and mcp.<DOMAIN> (and read.<DOMAIN>), and
+  # ports 80 and 443 open.
   caddy:
     profiles: ["https"]
     image: caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f
@@ -201,6 +267,10 @@ services:
       kb-init:
         condition: service_completed_successfully
     command: ["caddy", "run", "--config", "/proxy/Caddyfile", "--adapter", "caddyfile"]
+    environment:
+      <<: *proxy-env
+      KB_MCP_KBS: ${KB_MCP_KBS:-}
+      ACME_EMAIL: ${ACME_EMAIL:-}
     volumes:
       - kb-proxy:/proxy:ro
       - caddy-data:/data
@@ -218,6 +288,7 @@ volumes:
   kb-connect:   # Obsidian keys and MCP tokens, for `a2kb connect` in the kb service
   kb-mcpkeys:   # MCP ports and tokens, for kb-mcp
   kb-proxy:
+  kb-reader:    # reader.yaml + reader.env: read-only keys and the sign-in hash, for reader
   seaweed-data:
   caddy-data:
   caddy-config:

@@ -2,11 +2,14 @@
 
 This walk-through takes a small sample file that ships with the repository,
 [`examples/first-note.md`](../examples/first-note.md), through the whole pipeline: ingest,
-compile, query, Obsidian. The sample is fictional and its facts are fixed, so you can check each
+compile, query, Obsidian. It is written for the Python install; with the Docker stack, start with
+the list `./scripts/docker-setup.sh --next` prints, or put `docker compose exec kb` in front of the
+`a2kb` commands here ([docker.md](docker.md#5-try-it-out) has the first ones). The sample is fictional and its facts are fixed, so you can check each
 result by eye. It assumes:
 
 - agent2kb is installed and `a2kb --help` works (README, [Install](../README.md#install));
-- `a2kb setup` has finished and created a KB, here called `notes` (the wizard's default name);
+- `a2kb setup` has finished and created a KB, here called `notes` (the wizard's default name).
+  Its closing list has the commands of steps 1 to 4; `a2kb setup --next` shows it again;
 - `a2kb doctor` reports no failures.
 
 Run the commands from the root of your checkout, so that `examples/first-note.md` is found.

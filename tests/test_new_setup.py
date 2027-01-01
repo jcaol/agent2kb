@@ -103,11 +103,11 @@ class TestNew:
         assert resolve_profile("research").prefix == "kbs/research/"
 
     def test_existing_kbs_and_blocks_untouched(self, home, s3):
-        path = _config(home, kbs={"old": {"prefix": "projects/old/", "output_language": "zh-HK"}})
+        path = _config(home, kbs={"old": {"prefix": "projects/old/", "output_language": "de"}})
         s3.put_object(Bucket=BUCKET, Key="projects/old/raw/a.md", Body=b"keep")
         runner.invoke(app, ["new", "fresh"])
         raw = yaml.safe_load(path.read_text())
-        assert raw["kbs"]["old"] == {"prefix": "projects/old/", "output_language": "zh-HK"}
+        assert raw["kbs"]["old"] == {"prefix": "projects/old/", "output_language": "de"}
         assert raw["storage"] == STORAGE and raw["defaults"] == {"output_language": "en"}
         assert _keys(s3, "projects/old/") == ["projects/old/raw/a.md"]
         assert s3.get_object(Bucket=BUCKET, Key="projects/old/raw/a.md")["Body"].read() == b"keep"
@@ -333,11 +333,11 @@ class TestSetupNonInteractive:
         result = runner.invoke(
             app,
             NON_INTERACTIVE
-            + ["--allow-jina", "--allow-cloud-vision", "--language", "zh-HK", "--kb-name", "work"],
+            + ["--allow-jina", "--allow-cloud-vision", "--language", "de", "--kb-name", "work"],
         )
         assert result.exit_code == 0, result.output
         p = resolve_profile("work")
-        assert p.allow_jina_reader and p.allow_cloud_vision and p.output_language == "zh-HK"
+        assert p.allow_jina_reader and p.allow_cloud_vision and p.output_language == "de"
 
     def test_env_supplies_credentials(self, home, s3, monkeypatch):
         monkeypatch.setenv("KB_ACCESS_KEY", "ENVAK")
@@ -708,6 +708,35 @@ class TestSetupInteractive:
         # The vision question names every route ingest may use, the configured CLI included.
         flat = _flat(result.output)
         assert "`codex` CLI the KB compiles with" in flat and "Gemini" in flat
+
+    def test_a_wrong_choice_is_named_and_asked_again(self, home, s3, monkeypatch):
+        monkeypatch.setattr(setup_wizard, "detect_llms", lambda: {})
+        answers = "\n".join(
+            [
+                "AWS",  # choices are case-sensitive
+                "aws",
+                "",
+                BUCKET,
+                "n",
+                "AK",
+                "SK",
+                "gpt",
+                "groq",
+                "gsk_ok",
+                "",
+                "n",
+                "n",
+                "notes",
+                "",
+            ]
+        )
+        result = runner.invoke(app, ["setup"], input=answers)
+        assert result.exit_code == 0, result.output
+        out = _flat(result.output)
+        assert "'AWS' is not one of 'aws', 'r2'" in out
+        assert "'gpt' is not one of 'claude', 'codex'" in out
+        raw = yaml.safe_load((home / ".kb" / "config.yaml").read_text())
+        assert raw["storage"] == STORAGE and raw["llm"]["provider"] == "groq"
 
     def test_wizard_offers_alternative_path_for_old_config(self, home, s3, monkeypatch):
         legacy = home / ".kb" / "config.yaml"

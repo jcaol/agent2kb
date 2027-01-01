@@ -23,6 +23,7 @@ redirected there while a tool runs.
 import contextlib
 import hmac
 import ipaddress
+import json
 import secrets
 import sys
 import threading
@@ -34,6 +35,7 @@ from pydantic import Field
 
 from agent2kb.language import describe_output_language
 from agent2kb.models import LLMProvider, ProfileConfig
+from agent2kb.pasteable import in_text
 from agent2kb.s3_client import S3Client
 
 #: Hard cap on the text any tool returns (bytes of UTF-8).
@@ -714,10 +716,12 @@ def resolve_http_token(host: str, token: Optional[str], no_auth: bool) -> tuple:
 def client_snippet(host: str, port: int, token: str) -> str:
     shown = f"[{host}]" if ":" in host else host
     url = f"http://{shown}:{port}/mcp"
+    add = "claude mcp add --transport http kb {} --header {}"
+    entry = {"url": url, "headers": {"Authorization": f"Bearer {token}"}}
     return (
-        f"claude mcp add --transport http kb {url} --header 'Authorization: Bearer {token}'\n"
-        f'JSON: {{"mcpServers": {{"kb": {{"url": "{url}", '
-        f'"headers": {{"Authorization": "Bearer {token}"}}}}}}}}'
+        in_text(add, url, f"Authorization: Bearer {token}", ticks=False)
+        + "\nJSON: "
+        + json.dumps({"mcpServers": {"kb": entry}})
     )
 
 

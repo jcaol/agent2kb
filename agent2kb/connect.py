@@ -1,4 +1,4 @@
-"""``a2kb connect obsidian|agent <kb>``: print the settings that attach a client to a KB.
+"""``a2kb connect obsidian|agent <kb>``, ``a2kb connect reader``: the settings that attach a client.
 
 Works for the Docker backend (keys and MCP tokens come from the secrets volume, addresses
 from the public settings in .env) and for any other install (the resolved profile's own
@@ -10,13 +10,15 @@ compatible"); a newer version may word them differently.
 
 from __future__ import annotations
 
+import json
 import os
-import shlex
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Mapping, Optional
 
 from agent2kb import bootstrap
 from agent2kb.models import ProfileConfig
+from agent2kb.pasteable import a2kb, command, in_text, shown
 
 
 class ConnectError(Exception):
@@ -67,7 +69,7 @@ def obsidian_settings(
     if entry and bootstrap.is_revoked(entry):
         raise ConnectError(
             f"The Obsidian key of KB '{profile.name}' is revoked. Issue a new one with "
-            f"`a2kb bootstrap rotate {profile.name} --role obsidian` (docs/docker.md, "
+            f"{in_text('a2kb bootstrap rotate {} --role obsidian', profile.name)} (docs/docker.md, "
             '"Rotating or revoking keys").'
         )
     if entry:
@@ -77,11 +79,14 @@ def obsidian_settings(
         secret_source = (
             f"{bootstrap.connect_dir(env) / bootstrap.CONNECT_FILE} (kbs.{profile.name}."
             "obsidian.secret_key; the master copy is keys.json in the kb-secrets volume); "
-            f"docker compose exec kb a2kb connect obsidian {profile.name} --show-secret"
-        )
+            + in_text(
+                "docker compose exec kb a2kb connect obsidian {} --show-secret",
+                profile.name, ticks=False,
+            )
+        )  # fmt: skip
         if bootstrap.is_loopback_url(endpoint):
             warnings.append(
-                f"{endpoint} only works on this machine. A phone or another computer cannot "
+                f"{shown(endpoint)} only works on this machine. A phone or another computer cannot "
                 "reach it: set DOMAIN (HTTPS) or KB_PUBLIC_HOST in .env and bind with "
                 "KB_BIND (docs/docker.md)."
             )
@@ -100,29 +105,29 @@ def obsidian_settings(
                 "secret is shown once, when the key is created)"
             )
             warnings.append(
-                f"KB '{profile.name}' has no access key in its config (it uses the AWS "
+                f"KB '{shown(profile.name)}' has no access key in its config (it uses the AWS "
                 "credential chain). Create an access key for Obsidian at your storage "
-                f"provider, limited to this KB's prefix '{profile.prefix}', and enter that in "
-                "Remotely Save. Do not copy this machine's AWS login or temporary session "
+                f"provider, limited to this KB's prefix '{shown(profile.prefix)}', and enter that "
+                "in Remotely Save. Do not copy this machine's AWS login or temporary session "
                 "into the plugin (docs/obsidian.md)."
             )
         else:
             access, secret = profile.access_key, profile.secret_key
-            secret_source = f"the KB's own key in {config_path or 'your a2kb config'}"
+            secret_source = f"the KB's own key in {shown(config_path) or 'your a2kb config'}"
             warnings.append(
                 "This is the same key agent2kb itself uses for this KB. Better: create a "
                 "separate key for Obsidian at your storage provider, limited to "
-                f"'{profile.prefix}', so you can revoke it on its own."
+                f"'{shown(profile.prefix)}', so you can revoke it on its own."
             )
         host = endpoint.split("://", 1)[-1].split("/", 1)[0].split(":")[0]
         if bootstrap.is_loopback_url(endpoint):
             warnings.append(
-                f"{endpoint} is a loopback address: a phone or another computer cannot "
+                f"{shown(endpoint)} is a loopback address: a phone or another computer cannot "
                 "reach it. Use the address those devices use."
             )
         elif "." not in host:
             warnings.append(
-                f"'{host}' looks like an internal name (a Docker service?). Remotely Save "
+                f"'{shown(host)}' looks like an internal name (a Docker service?). Remotely Save "
                 "needs an address your Obsidian device can reach."
             )
     aws = profile.s3_endpoint is None and source == "profile"
@@ -143,22 +148,24 @@ def obsidian_settings(
 
 
 def render_obsidian(s: ObsidianSettings, *, show_secret: bool = False) -> str:
+    # Not commands, but people copy these lines too: no value may add a line of its own.
+    kb, bucket, prefix = shown(s.kb), shown(s.bucket), shown(s.prefix)
     if show_secret or not s.credentials_known:
-        secret = s.secret_key
+        secret = shown(s.secret_key)
     else:
         secret = "(hidden, add --show-secret to print it)"
     lines = [
-        f"Obsidian (Remotely Save plugin) for KB '{s.kb}'",
+        f"Obsidian (Remotely Save plugin) for KB '{kb}'",
         "",
         'Plugin settings, Remote Service = "S3 or compatible":',
-        f"  Endpoint                    {s.endpoint}",
-        f"  Region                      {s.region}",
-        f"  Access Key ID               {s.access_key}",
+        f"  Endpoint                    {shown(s.endpoint)}",
+        f"  Region                      {shown(s.region)}",
+        f"  Access Key ID               {shown(s.access_key)}",
         f"  Secret Access Key           {secret}",
-        f"  Bucket Name                 {s.bucket}",
+        f"  Bucket Name                 {bucket}",
         f"  S3 URL style                {'Path Style' if s.path_style else 'default'}",
         "  Bypass CORS Issue Locally   on (the default)",
-        f"  Change The Remote Prefix    {s.prefix}   (type it, then press Confirm)",
+        f"  Change The Remote Prefix    {prefix}   (type it, then press Confirm)",
         "",
     ]
     if not s.credentials_known:
@@ -170,8 +177,8 @@ def render_obsidian(s: ObsidianSettings, *, show_secret: bool = False) -> str:
     lines += [
         "How the vault maps to the bucket",
         f'  Remotely Save has no "folder" setting for S3, only the remote prefix. With '
-        f"'{s.prefix}' the vault root IS",
-        f"  '{s.prefix}' of bucket '{s.bucket}': its raw/, wiki/ and outputs/ folders appear in",
+        f"'{prefix}' the vault root IS",
+        f"  '{prefix}' of bucket '{bucket}': its raw/, wiki/ and outputs/ folders appear in",
         "  Obsidian, and notes or Web Clipper files you save in Clippings/ are uploaded under",
         "  the same prefix, where `a2kb compile` imports them. Without the prefix the vault would",
         "  be the whole bucket (every KB); this key cannot list that, so sync would fail.",
@@ -181,7 +188,7 @@ def render_obsidian(s: ObsidianSettings, *, show_secret: bool = False) -> str:
         "     (a new, empty vault is the safest start: the first sync downloads the KB).",
         "  2. Enter the settings above. Set the remote prefix and press Confirm.",
         '  3. Do not rely on "Check" (connectivity): it lists the whole bucket, which a',
-        f"     key limited to '{s.prefix}' is not allowed to do, so it may report a failure",
+        f"     key limited to '{prefix}' is not allowed to do, so it may report a failure",
         "     even though syncing works. Run a sync instead (ribbon icon or command palette).",
         '  4. Leave "sync config folder" off unless you want .obsidian/ uploaded as well.',
         "  5. Leave the plugin's encryption password empty for this prefix: agent2kb reads",
@@ -240,22 +247,37 @@ def agent_settings(
     return AgentSettings(kb=profile.name, name=name, url=url)
 
 
-def render_agent(a: AgentSettings, *, show_secret: bool = False) -> str:
+def render_agent(
+    a: AgentSettings, *, show_secret: bool = False, config_path: Optional[Path] = None
+) -> str:
+    """``config_path``: see ``pasteable.a2kb``. In Docker the commands run in the container, which
+    has its own config."""
+    start, at = a2kb(config_path)
+    # The commands first: a value that cannot be in one stops here (NotPasteable).
+    if a.docker:
+        stdio = command(
+            "claude mcp add {} -- docker compose -f <path>/docker-compose.yml exec -T kb "
+            "a2kb -p {} mcp",
+            a.name, a.kb,
+        )  # fmt: skip
+    else:
+        stdio = command("claude mcp add {} -- " + start + " -p {} mcp", a.name, *at, a.kb)
     lines = [f"Agent access to KB '{a.kb}' (MCP, read-only unless the server enables more)", ""]
     if a.docker:
         token = a.token if show_secret else "<token>"
-        header = shlex.quote(f"Authorization: Bearer {token}")
+        bearer = f"Authorization: Bearer {token}"
+        add = command("claude mcp add --transport http {} {} --header {}", a.name, a.url, bearer)
+        entry = json.dumps(a.name, ensure_ascii=False), json.dumps(a.url, ensure_ascii=False)
         lines += [
             "Claude Code, remote server over HTTP:",
-            f"  claude mcp add --transport http {a.name} {a.url} --header {header}",
+            f"  {add}",
             "",
             "Other MCP clients (.mcp.json style):",
-            f'  {{"mcpServers": {{"{a.name}": {{"type": "http", "url": "{a.url}",',
-            f'    "headers": {{"Authorization": "Bearer {token}"}}}}}}}}',
+            f'  {{"mcpServers": {{{entry[0]}: {{"type": "http", "url": {entry[1]},',
+            f'    "headers": {{"Authorization": {json.dumps(f"Bearer {token}")}}}}}}}}}',
             "",
             "Same machine as Docker, without opening a port (stdio through docker compose):",
-            f"  claude mcp add {a.name} -- docker compose -f <path>/docker-compose.yml exec -T kb "
-            f"a2kb -p {a.kb} mcp",
+            f"  {stdio}",
             "",
             "The token is stored in connect.json (and mcp.json) in the Docker volumes. It gives "
             "read access to this KB only.",
@@ -271,17 +293,67 @@ def render_agent(a: AgentSettings, *, show_secret: bool = False) -> str:
         host_port = base.split("://", 1)[-1].split("/", 1)[0]
         lines += [
             "On the machine that has a2kb installed (stdio, nothing listens on the network):",
-            f"  claude mcp add {a.name} -- a2kb -p {a.kb} mcp",
+            f"  {stdio}",
             "",
             "Or as a server over HTTP (for agents on other machines):",
             '  export KB_MCP_TOKEN="$(openssl rand -hex 24)"   # keep it; clients need it',
-            f"  a2kb -p {a.kb} mcp --http {host_port}",
-            f"  claude mcp add --transport http {a.name} {base} "
+            "  " + command(start + " -p {} mcp --http {}", *at, a.kb, host_port),
+            f"  {command('claude mcp add --transport http {} {}', a.name, base)} "
             "--header 'Authorization: Bearer <that token>'",
             "",
             "Put TLS in front before exposing HTTP beyond a trusted network (docs/mcp.md). "
             "The Docker backend (docs/docker.md) does all of this for you.",
         ]
     for w in a.warnings:
+        lines += ["", f"WARNING: {w}"]
+    return "\n".join(lines)
+
+
+# ─── the browser reader (Docker backend, reader profile) ─────────────
+
+
+@dataclass
+class ReaderSettings:
+    url: str
+    user: str
+    password: str
+    warnings: list[str] = field(default_factory=list)
+
+
+def reader_settings(env: Optional[Mapping[str, str]] = None) -> ReaderSettings:
+    env = os.environ if env is None else env
+    login = _keys(env).get("reader")
+    if not login:
+        raise ConnectError(
+            "The reader has no sign-in yet. Put COMPOSE_PROFILES=reader in .env (with https: "
+            "COMPOSE_PROFILES=reader,https), run `docker compose up -d`, then try again. "
+            "This works only for the Docker backend (docs/docker.md, \"Read in a browser\")."
+        )
+    url = bootstrap.public_reader_url(env)
+    problem = bootstrap.reader_url_problem(env)
+    warnings = [problem] if problem else []
+    if url.startswith("http://") and not bootstrap.is_loopback_url(url):
+        warnings.append(
+            "Browsers keep the reader's sign-in cookie only over HTTPS (or on localhost): set "
+            "DOMAIN and use the https profile to sign in from other devices."
+        )
+    return ReaderSettings(
+        url=url, user=login["user"], password=login["password"], warnings=warnings
+    )
+
+
+def render_reader(r: ReaderSettings, *, show_secret: bool = False) -> str:
+    password = r.password if show_secret else "<hidden: add --show-secret>"
+    lines = [
+        "agent2reader: your KBs in a browser (read-only)",
+        "",
+        f"  Address:   {shown(r.url)}",
+        f"  User:      {r.user}",
+        f"  Password:  {password}",
+        "",
+        "Install it on a phone from the browser menu (Add to Home Screen). The password is stored "
+        "in connect.json in the Docker volumes; the reader itself keeps only its hash.",
+    ]
+    for w in r.warnings:
         lines += ["", f"WARNING: {w}"]
     return "\n".join(lines)

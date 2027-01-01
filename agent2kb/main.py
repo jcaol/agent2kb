@@ -30,6 +30,8 @@ from agent2kb.config import (
 from agent2kb.errors import EXIT_CONFIG_ERROR, EXIT_FRIENDLY_ERROR, translate
 from agent2kb.extras import MissingExtraError
 from agent2kb.models import LLMProvider, ProfileConfig
+from agent2kb.pasteable import NotPasteable, in_text
+from agent2kb.pasteable import a2kb as a2kb_start
 from agent2kb.s3_client import S3Client
 
 console = Console()
@@ -136,9 +138,10 @@ def _fail_config(message: str, hint: str = "") -> NoReturn:
     With ``--json`` the same information goes to stdout as a JSON object so a script
     parsing the output still gets valid JSON.
     """
-    err_console.print(f"[red]Error:[/red] {escape(message)}")
+    # soft_wrap: both can hold a command to copy, which must stay on one line.
+    err_console.print(f"[red]Error:[/red] {escape(message)}", soft_wrap=True)
     if hint:
-        err_console.print(f"[yellow]Hint:[/yellow]  {escape(hint)}")
+        err_console.print(f"[yellow]Hint:[/yellow]  {escape(hint)}", soft_wrap=True)
     err_console.print("[dim](run with -v for the full traceback)[/dim]")
     if _state.get("json_output"):
         typer.echo(json.dumps({"ok": False, "error": message, "hint": hint}, ensure_ascii=False))
@@ -1557,6 +1560,10 @@ def backup(
         "--dir",
         help="Local directory for archives (relative to CWD or absolute)",
     ),
+    allow_empty: bool = typer.Option(
+        False, "--allow-empty",
+        help="Write an archive even when storage lists no files (otherwise exit 1)",
+    ),
 ):
     """Archive wiki/, outputs/ and raw/ to a local tar.gz file, independent of S3.
 
@@ -1577,16 +1584,24 @@ def backup(
     if include_raw:
         targets.append("raw/")
 
-    archive_path, file_count, total_bytes = _backup.write_archive(
-        s3, profile, out_dir, targets, include_raw
-    )
+    try:
+        archive_path, file_count, total_bytes = _backup.write_archive(
+            s3, profile, out_dir, targets, include_raw, allow_empty
+        )
+    except _backup.EmptyListing:
+        console.print(
+            f"[red]✗[/red] Storage listed no files under {escape(', '.join(targets))}: no "
+            "archive was written and nothing was pruned. Check the key and the prefix "
+            "(`a2kb doctor`), or pass --allow-empty if the KB really is empty."
+        )
+        raise typer.Exit(1)
     archive_size = archive_path.stat().st_size
     console.print(
         f"[green]✓[/green] Archived {file_count} files "
         f"({total_bytes:,} bytes → {archive_size:,} gz) → {escape(str(archive_path))}"
     )
 
-    removed, foreign = _backup.prune(out_dir, profile.name, keep)
+    removed, foreign = _backup.prune(out_dir, profile.name, keep, current=archive_path)
     for old in removed:
         console.print(f"  [dim]pruned {escape(old.name)}[/dim]")
     for other in foreign:
@@ -2233,7 +2248,7 @@ def init():
 def _fail(message: str, hint: str = "") -> NoReturn:
     """Config/setup problem: one line plus hint, exit 2 (same path as the profile callback)."""
     head, _, rest = message.partition("\n")
-    _fail_config(head, hint or " ".join(rest.split()))
+    _fail_config(head, hint or " ".join(line.strip() for line in rest.splitlines()))
 
 
 @app.command("setup", rich_help_panel="Getting started")
@@ -2290,6 +2305,9 @@ def setup_cmd(
     here: bool = typer.Option(
         False, "--here", help="Write .kb/config.yaml (kb: <name>) in the current directory."
     ),
+    show_next: bool = typer.Option(
+        False, "--next", help="Only show what to do after setup; asks and changes nothing."
+    ),
 ):
     """First-run wizard: storage, LLM, language, privacy, then your first KB.
 
@@ -2297,6 +2315,14 @@ def setup_cmd(
     0600 and ends with `a2kb doctor --read-only`. Refuses to overwrite an old-format
     config. Existing KBs and S3 objects are never touched.
     """
+    if show_next:
+        profile = _connect_profile(kb_name, usage="a2kb setup --next --kb-name <kb>")
+        try:
+            _print_next_steps(profile.name, _state.get("config_file") or kb_config_default())
+        except NotPasteable as e:
+            _fail(str(e))
+        return
+
     from agent2kb.doctor import render, run_doctor
     from agent2kb.setup_wizard import SetupAbort, SetupOptions, run_setup
 
@@ -2329,23 +2355,44 @@ def setup_cmd(
     console.print("\n[bold]Checking the new KB[/bold] (read-only) …")
     report = run_doctor(kb_profile, path, read_only=True)
     render(report, console)
-    uses = "" if path == kb_config_default() else f" --config {path}"
     if report.failed:
         console.print(
             f"\n[yellow]![/yellow] KB '{escape(kb_profile.name)}' and the config were written, but the "
-            "checks above found problems. Fix them and run `a2kb doctor` again."
+            "checks above found problems. Fix them and run `a2kb doctor` again; then:"
         )
+    else:
+        console.print("\n[green]✓[/green] Done.")
+    try:
+        _print_next_steps(kb_profile.name, path)
+    except NotPasteable as e:  # the KB is there all the same
+        console.print(f"[yellow]![/yellow] {escape(str(e))}")
+    if report.failed:
         raise typer.Exit(1)
-    console.print(
-        f"\n[green]✓[/green] Done. Try: [bold]a2kb{escape(uses)} -p {escape(kb_profile.name)} ingest "
-        "--url <url>[/bold]",
-        soft_wrap=True,
+
+
+def _print_next_steps(kb: str, path: Path) -> None:
+    from agent2kb.setup_wizard import next_steps
+
+    lines = next_steps(
+        kb,
+        config_path=_config_to_name(path),
+        sample_file=Path("examples/first-note.md").is_file(),
     )
-    console.print(
-        "[dim]First run with a sample file (ingest, compile, query, Obsidian, expected "
-        "results): docs/first-run.md[/dim]",
-        soft_wrap=True,
-    )
+    console.print()
+    for line in lines:
+        console.print(escape(line), soft_wrap=True, highlight=False)
+
+
+def _config_to_name(path: Optional[Path]) -> Optional[Path]:
+    """``path`` when a printed command must name it with ``--config``, else None.
+
+    Only ~/.kb/config.yaml goes without, and only while $KB_CONFIG does not name another file:
+    that variable may have been set for this one command, and the next shell then lacks it.
+    """
+    from agent2kb.config import USER_CONFIG_PATH
+
+    path = path or kb_config_default()
+    return None if path == USER_CONFIG_PATH == kb_config_default() else path
 
 
 def kb_config_default() -> Path:
@@ -2416,17 +2463,20 @@ def new_kb(
         )
     except (SetupAbort, ConfigError) as e:
         _fail(str(e))
-    uses = "" if path == kb_config_default() else f" --config {path}"
+    start, at = a2kb_start(_config_to_name(path))
+    use = in_text(start + " -p {} ingest --url <url>", *at, profile.name, ticks=False)
     console.print(
         f"\n[green]✓[/green] KB '{escape(profile.name)}' created "
         f"(prefix {escape(profile.prefix)}). Use it with: "
-        f"[bold]a2kb{escape(uses)} -p {escape(profile.name)} ingest --url <url>[/bold]",
+        f"[bold]{escape(use)}[/bold]",
         soft_wrap=True,
     )
     if not here:
         console.print(
-            f"[dim]Tip: to drop -p in a project folder, run `a2kb new {escape(name)} --here` "
-            f"there; for an existing KB it only writes .kb/config.yaml (kb: {escape(name)}).[/dim]"
+            "[dim]Tip: to drop -p in a project folder, run "
+            f"{escape(in_text(start + ' new {} --here', *at, name))} there; for an existing KB it only "
+            f"writes .kb/config.yaml (kb: {escape(name)}).[/dim]",
+            soft_wrap=True,
         )
 
 
@@ -2537,12 +2587,14 @@ def config_migrate(
 # ─── CONNECT ──────────────────────────────────────────────────────────
 
 connect_app = typer.Typer(
-    help="Print the settings that connect Obsidian or an agent to a KB.", no_args_is_help=True
+    help="Print the settings that connect Obsidian, an agent or the browser reader to a KB.", no_args_is_help=True
 )
 app.add_typer(connect_app, name="connect", rich_help_panel="Getting started")
 
 
-def _connect_profile(kb: Optional[str]) -> ProfileConfig:
+def _connect_profile(
+    kb: Optional[str], usage: str = "a2kb connect obsidian <kb>"
+) -> ProfileConfig:
     """The KB for `a2kb connect`: the argument, else -p / $KB_PROFILE / the only KB."""
     name = kb or _state.get("requested_profile")
     if not name:
@@ -2552,7 +2604,7 @@ def _connect_profile(kb: Optional[str]) -> ProfileConfig:
             _fail(str(e))
     if not name:
         _fail(
-            "Which KB? Give its name: `a2kb connect obsidian <kb>` (`a2kb list` shows them).",
+            f"Which KB? Give its name: `{usage}` (`a2kb list` shows them).",
         )
     try:
         return resolve_profile(name, _state.get("config_file"), _state.get("cli_overrides"))
@@ -2598,9 +2650,25 @@ def connect_agent(
     try:
         typer.echo(
             connect.render_agent(
-                connect.agent_settings(profile, url=url), show_secret=show_secret
+                connect.agent_settings(profile, url=url), show_secret=show_secret,
+                config_path=_config_to_name(_state.get("config_file")),
             )
         )
+    except (connect.ConnectError, NotPasteable) as e:
+        _fail(str(e))
+
+
+@connect_app.command("reader")
+def connect_reader(
+    show_secret: bool = typer.Option(
+        False, "--show-secret", help="Print the password (otherwise hidden)."
+    ),
+):
+    """Print the address and sign-in of the browser reader (Docker backend, reader profile)."""
+    from agent2kb import connect
+
+    try:
+        typer.echo(connect.render_reader(connect.reader_settings(), show_secret=show_secret))
     except connect.ConnectError as e:
         _fail(str(e))
 
@@ -2619,7 +2687,7 @@ def _bootstrap_run(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
     except BootstrapError as e:
-        err_console.print(f"[red]Error:[/red] {escape(str(e))}")
+        err_console.print(f"[red]Error:[/red] {escape(str(e))}", soft_wrap=True)
         raise typer.Exit(EXIT_CONFIG_ERROR) from None
 
 
@@ -2634,7 +2702,9 @@ def bootstrap_init():
 @bootstrap_app.command("revoke")
 def bootstrap_revoke(
     kb: str = typer.Argument(..., help="KB whose key(s) to disable."),
-    role: Optional[str] = typer.Option(None, "--role", help="writer or obsidian (default: both)."),
+    role: Optional[str] = typer.Option(
+        None, "--role", help="writer, obsidian or reader (default: every key of the KB)."
+    ),
 ):
     """Disable a KB's S3 key(s); restart SeaweedFS afterwards to apply."""
     from agent2kb import bootstrap
@@ -2646,13 +2716,21 @@ def bootstrap_revoke(
 def bootstrap_rotate(
     kb: str = typer.Argument(..., help="KB whose key(s) to replace."),
     role: Optional[str] = typer.Option(
-        None, "--role", help="writer, obsidian or mcp (default: writer and obsidian)."
+        None, "--role", help="writer, obsidian, reader or mcp (default: every S3 key of the KB)."
     ),
 ):
     """Issue a new random key (the old one stops working once SeaweedFS restarts)."""
     from agent2kb import bootstrap
 
     _bootstrap_run(bootstrap.run_rotate, os.environ, kb, role, typer.echo)
+
+
+@bootstrap_app.command("reader-password")
+def bootstrap_reader_password():
+    """New password for the browser reader's sign-in; ends every sign-in after a restart."""
+    from agent2kb import bootstrap
+
+    _bootstrap_run(bootstrap.run_reader_password, os.environ, typer.echo)
 
 
 @bootstrap_app.command("provision")
@@ -2675,6 +2753,25 @@ def bootstrap_provision(
     )
     if result.rekeyed:
         console.print(f"[green]✓[/green] New writer key stored for: {escape(', '.join(result.rekeyed))}")
+
+
+@bootstrap_app.command("sample")
+def bootstrap_sample(
+    kb: Optional[str] = typer.Argument(None, help="An empty KB (default: -p / the only KB)."),
+):
+    """Copy the bundled sample pages (a fictional project) into an empty KB. No LLM is used."""
+    from agent2kb import sample
+    from agent2kb.s3_client import S3Client
+
+    profile = _connect_profile(kb)
+    try:
+        written = sample.seed(S3Client(profile)).written
+    except sample.SampleError as e:
+        _fail(f"KB '{profile.name}': {e}")
+    console.print(
+        f"[green]✓[/green] {len(written)} sample files copied into '{escape(profile.name)}' "
+        "(raw/, wiki/, outputs/). Its pages are already compiled, so nothing needs an LLM."
+    )
 
 
 @bootstrap_app.command("crontab")

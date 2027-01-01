@@ -15,8 +15,10 @@ cd "$PROJECT_DIR"
 echo "" >> "$LOG"
 echo "=== $(date '+%Y-%m-%d %H:%M:%S') backup start (profile: $PROFILE) ===" >> "$LOG"
 
-"$KB" -p "$PROFILE" backup >> "$LOG" 2>&1
-EXIT_CODE=$?
+# Capture the code explicitly: under `set -e` a failing command would end the script before
+# the "backup done" line is logged.
+EXIT_CODE=0
+"$KB" -p "$PROFILE" backup >> "$LOG" 2>&1 || EXIT_CODE=$?
 
 echo "=== $(date '+%Y-%m-%d %H:%M:%S') backup done (exit: $EXIT_CODE) ===" >> "$LOG"
 exit $EXIT_CODE

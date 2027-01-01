@@ -24,7 +24,7 @@ the failures are printed and recorded in the [run summary](operations.md#structu
 
 | Command | What it does |
 |---|---|
-| `a2kb setup` | First-run wizard: storage, LLM, language, privacy, then your first KB. [`--non-interactive`](configuration.md#non-interactive-setup) for CI and Docker. Any other command run in a terminal before a KB exists offers to start it. |
+| `a2kb setup` | First-run wizard: storage, LLM, language, privacy, then your first KB. [`--non-interactive`](configuration.md#non-interactive-setup) for CI and Docker. Any other command run in a terminal before a KB exists offers to start it. `--next` only shows the steps after setup again (`--kb-name` when you have several KBs). |
 | `a2kb new <name>` | Add a KB to your config and create its S3 skeleton. `--prefix`, `--here` (write the `.kb/config.yaml` pointer), `--adopt` (use a prefix that already holds objects). |
 | `a2kb init` | Create the S3 skeleton (`raw/`, `wiki/`, `outputs/`, `index.md`, `log.md`) for an existing KB. |
 | `a2kb list` | The KBs you can use, with prefix and role; `--json`. Never prints secrets. |
@@ -63,7 +63,7 @@ the failures are printed and recorded in the [run summary](operations.md#structu
 | `a2kb lint` | Check page health. `--auto-fix`, `--dry-run`, `--no-links`, `--deep` (LLM audit, `--llm`). |
 | `a2kb backfill-source` | Add the visible `> Source:` line to old pages. A dry run unless `--apply`. |
 | `a2kb rm` (alias `a2kb delete`) | Remove a raw item and its derived pages: `--url`, `--slug`, `--file` or `--id`, `--raw` / `--wiki`, `--dry-run`, `--yes`, `--reingest`. Bulk mode (`--older-than`, `--tag`) needs a terminal and asks for the count. |
-| `a2kb backup` | Local `tar.gz` archive of `raw/`, `wiki/` and `outputs/`, named and pruned per KB: `--dir`, `--keep`, `--no-raw`. |
+| `a2kb backup` | Local `tar.gz` archive of `raw/`, `wiki/` and `outputs/`, named and pruned per KB: `--dir`, `--keep`, `--no-raw`. Exits 1 without writing or pruning when storage lists no files; `--allow-empty` writes the archive anyway. Archives that hold no files never count towards `--keep`. |
 | `a2kb restore --date <date>` | Restore an archive. A dry run unless `--apply`; `--target`, `--dir`. Refuses another KB's archive unless `--allow-cross-kb`; `--from-kb <name>` selects that KB's archives. |
 | `a2kb manifest` | `--rebuild` or `--show` the metadata cache. |
 

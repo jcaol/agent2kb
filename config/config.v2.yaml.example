@@ -39,6 +39,6 @@ kbs:
   acme:
     prefix: clients/acme/
     storage: {access_key: "...", secret_key: "..."}   # only for per-KB isolation keys
-    output_language: zh-HK
+    output_language: de
   # boss:
   #   role: admin              # whole-bucket access; never autodetected, use -p boss

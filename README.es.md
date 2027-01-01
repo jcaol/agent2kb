@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://agent2kb.com"><b>agent2kb.com</b></a> ·
+  <a href="docs/start-here.md"><b>Empiece aquí</b></a> ·
   <a href="#pruébelo">Pruébelo</a> ·
   <a href="docs/first-run.md">Primera ejecución</a> ·
   <a href="#por-qué-agent2kb">Por qué agent2kb</a> ·
@@ -105,10 +106,13 @@ Los enlaces sin resolver quedan como nodos fantasma hasta que una compilación p
 [examples/first-note.md](examples/first-note.md); consulte [docs/obsidian.md](docs/obsidian.md)
 para conectar su bóveda (vault).*
 
-Obsidian es el lector que agent2kb documenta y recomienda, porque muestra los `[[wikilinks]]`,
-el grafo y los backlinks, y puede sincronizar desde S3 con el plugin Remotely Save. Los archivos
-son Markdown corriente, así que cualquier editor que los lea sirve; las herramientas distintas
-de Obsidian necesitan su propia forma de sincronizar desde S3 y no se han probado.
+Obsidian es el editor que agent2kb documenta y recomienda, porque muestra los `[[wikilinks]]`,
+el grafo y los backlinks, y puede sincronizar desde S3 con el plugin Remotely Save. Para leer en
+el teléfono o en cualquier navegador sin instalar nada, añada **agent2reader**, una aplicación
+web independiente que el stack de Docker puede ejecutar con sus propias claves de solo lectura
+([docs/reader.md](docs/reader.md)). Los archivos son Markdown corriente, así que cualquier editor que
+los lea sirve; las herramientas distintas de estas necesitan su propia forma de sincronizar desde
+S3 y no se han probado.
 
 ### Un resumen de las novedades, escrito para usted
 
@@ -159,13 +163,73 @@ vuelto a ejecutar de principio a fin.
 
 ## Pruébelo
 
+Hay dos maneras; la más fácil va primero. [docs/start-here.md](docs/start-here.md) las compara y
+describe un lector en el navegador para teléfonos.
+
+### La manera más fácil: una línea, con Docker
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jcaol/agent2kb/main/install.sh | bash
+```
+
+El script comprueba que Docker esté listo y, si falta algo, dice exactamente qué. Después descarga
+una versión en `~/agent2kb` (o en la carpeta que usted indique) y hace unas pocas preguntas: los
+nombres de sus KB, qué LLM, el idioma, un lector en el navegador y un dominio. **Con Intro se acepta
+la sugerencia en cada caso.** Al final lo inicia todo (almacenamiento S3, la programación de la
+compilación, un servidor MCP por KB) y muestra los siguientes pasos, con los comandos que
+corresponden a sus respuestas. Los tres primeros suelen ser:
+
+```bash
+cd ~/agent2kb
+docker compose exec kb claude auth login          # una vez; no hace falta con una clave de API u Ollama
+docker compose exec kb a2kb -p research doctor --read-only    # ¿funciona todo?
+docker compose exec kb a2kb -p sample query "What is the codename of the alpha project?"
+```
+
+El último pregunta a la **KB de ejemplo**, un proyecto inventado cuyas páginas ya están compiladas,
+así que hay algo que ver al momento. `./scripts/docker-setup.sh --next` vuelve a mostrar la lista.
+
+Lo que necesita, con franqueza:
+
+- **Una máquina con Docker** (Compose 2.20 o posterior) **y git**, 2 GB de RAM y 10 GB libres en
+  disco. Está pensado para Linux; macOS con Docker Desktop y Windows dentro de WSL 2 deberían funcionar, pero no
+  se han probado. Windows sin WSL 2 no es compatible.
+- **Una terminal**, para pegar comandos. No hay instalador gráfico.
+- **Un LLM**: una sesión de Claude Code o Codex, una clave de API (Gemini, Groq, OpenRouter) u
+  Ollama en la misma máquina.
+- **Unos minutos.** Mientras no exista una imagen publicada de una versión, el primer inicio la
+  construye: unos 5 minutos en un servidor rápido, más en uno pequeño o con una conexión lenta. Los
+  inicios posteriores tardan segundos.
+
+¿Prefiere leer el script antes de ejecutarlo? No usa `sudo` y, aparte de las imágenes y los
+volúmenes que guarda el propio Docker, solo escribe en su carpeta:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/jcaol/agent2kb/main/install.sh
+less install.sh
+bash install.sh          # --help muestra las opciones; --defaults --start no pregunta nada
+```
+
+Ninguna firma ni suma de comprobación protege la primera instalación: usted confía en GitHub y en
+este repositorio ([qué significa](docs/docker.md#what-you-trust)).
+
+Si ejecuta la misma línea otra vez, ofrece actualizar o iniciar; su `.env` y sus datos se conservan.
+Teléfonos, HTTPS, copias de seguridad y todo lo demás: [docs/docker.md](docs/docker.md).
+
+### En su propio equipo, con Python
+
+La herramienta de línea de comandos sin Docker. El almacenamiento lo pone usted.
+
 Una vez cumplidos los requisitos previos indicados abajo, la primera página tarda unos pocos
 minutos; crear una cuenta en la nube, un bucket y las claves lleva más tiempo y se describe en
 [proveedores de almacenamiento](docs/storage-providers.md).
 
 Requisitos previos: Linux o macOS con un shell POSIX (las plataformas que declara el paquete;
 Windows no se ha probado), Python 3.10 o posterior con su módulo `venv` (en Debian y Ubuntu:
-`sudo apt install python3-venv`) y `git`. Además:
+`sudo apt install python3-venv`) y `git`. Python 3.10 ha superado el fin de su vida útil, y
+algunas dependencias (en el momento de escribir esto, Pillow y soupsieve) publican correcciones
+solo para versiones más recientes; se recomienda Python 3.11 o posterior, o la imagen de Docker
+(Python 3.12). Además:
 
 - **Almacenamiento:** un bucket compatible con S3 y una clave para él (recetas para AWS S3 y
   Cloudflare R2: [proveedores de almacenamiento](docs/storage-providers.md)), o el
@@ -174,7 +238,7 @@ Windows no se ha probado), Python 3.10 o posterior con su módulo `venv` (en Deb
   (`npm i -g @anthropic-ai/claude-code` y `claude auth login`, o `npm i -g @openai/codex`
   y `codex login`); o una clave de API (Gemini, Groq, OpenRouter); o un servidor Ollama local.
 
-### Instalación
+#### Instalación
 
 Instale en un entorno virtual, para que agent2kb y sus dependencias queden separados del Python
 del sistema (muchas distribuciones Linux rechazan un `pip install` a nivel de sistema con un
@@ -223,7 +287,7 @@ Los extras se pueden combinar: `python -m pip install ".[mcp,media]"`. Los paque
 nunca instalan `ffmpeg` ni `pandoc`; use el gestor de paquetes de su sistema
 (`apt install ffmpeg pandoc`, `brew install ffmpeg pandoc`).
 
-### Primera KB
+#### Primera KB
 
 ```bash
 a2kb setup                        # asistente: almacenamiento, LLM, idioma, privacidad, su primera KB (notes)
@@ -417,6 +481,10 @@ variables de entorno, nunca en una carpeta de proyecto.
 
 ## Backend Docker en 10 minutos
 
+La [instalación en una línea](#la-manera-más-fácil-una-línea-con-docker) lo prepara todo. En un
+checkout que ya tenga, `./scripts/docker-setup.sh` hace las mismas preguntas (KB, una KB de ejemplo,
+LLM, lector, dominio), escribe `.env` e inicia el stack. O a mano:
+
 ```bash
 cp .env.example .env                  # ponga nombre a sus KB (KB_NAMES=research,work), elija un LLM
 docker compose up -d                  # SeaweedFS (S3) + tareas cron + servidores MCP; las claves se generan
@@ -432,6 +500,12 @@ Obsidian en un teléfono y para agentes remotos), o configure en su lugar su pro
 almacenamiento S3. Los servicios de compose se llaman `kb` y `kb-mcp`; el comando dentro de
 ellos es `a2kb`. La guía paso a paso, la rotación de claves y el registro de pruebas están en
 [docs/docker.md](docs/docker.md).
+
+Dos extras opcionales: `COMPOSE_PROFILES=reader` en `.env` añade **agent2reader**, un lector en
+el navegador para sus KB con sus propias claves de solo lectura (`a2kb connect reader` muestra la
+dirección y el inicio de sesión); y las versiones publicadas están disponibles como imágenes
+(`A2KB_IMAGE=ghcr.io/jcaol/agent2kb:<version>`), así el primer `up` no tiene que compilar nada.
+Vea [docs/reader.md](docs/reader.md).
 
 ## Conectar Obsidian
 
@@ -564,13 +638,15 @@ estructura de S3 están fijados por pruebas de contrato, pero cabe esperar algun
 - Volver a ejecutar el flujo completo de `docker compose` y una sincronización de Obsidian en
   varios dispositivos para esta versión, incluidos certificados HTTPS reales (ambos se
   utilizaron con versiones anteriores).
-- No previsto: una interfaz web (la lectura se hace mediante Obsidian, la CLI o MCP) ni memoria
-  de sesión de agentes.
+- No previsto: una interfaz web dentro del propio agent2kb (la lectura se hace mediante Obsidian,
+  la aplicación independiente agent2reader, la CLI o MCP) ni memoria de sesión de agentes.
 
 ## Documentación
 
 | | |
 |---|---|
+| [docs/start-here.md](docs/start-here.md) | Qué camino tomar primero: local, servidor Docker, lector en el navegador |
+| [docs/reader.md](docs/reader.md) | agent2reader: sus KB en el navegador y en el teléfono, con claves de solo lectura |
 | [docs/first-run.md](docs/first-run.md) | Primera ejecución con un archivo de ejemplo: ingesta, compilación, consulta, Obsidian, recuperación |
 | [docs/obsidian.md](docs/obsidian.md) | Obsidian y Remotely Save: claves, dirección de sincronización, cifrado, tiempos |
 | [docs/configuration.md](docs/configuration.md) | Archivo de configuración, KB, rol de administrador, variables `KB_*`, idioma de salida |

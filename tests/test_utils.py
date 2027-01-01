@@ -166,7 +166,7 @@ class TestURLSafety:
 
     def test_legitimate_urls_unchanged(self):
         text = (
-            "Check [Dataview](https://github.com/blacksmithgu/obsidian-dataview) "
+            "Check [Example Repo](https://github.com/example-org/example-repo) "
             "and [Obsidian](https://obsidian.md) for details."
         )
         assert sanitize_wiki_urls(text) == text

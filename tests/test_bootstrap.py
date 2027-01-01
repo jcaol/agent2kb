@@ -1,5 +1,6 @@
 """Docker backend bootstrap (`a2kb bootstrap ...`): identities, provisioning, crontab, MCP."""
 
+import base64
 import json
 import os
 import re
@@ -337,8 +338,8 @@ class TestProvision:
         assert a.access_key != b.access_key and a.bucket == b.bucket == BUCKET
 
     def test_language_from_env(self, tmp_path, s3):
-        run_provision(prov_env(tmp_path, KB_LANGUAGE="zh-HK"), tmp_path)
-        assert read_config(tmp_path)["defaults"]["output_language"] == "zh-HK"
+        run_provision(prov_env(tmp_path, KB_LANGUAGE="de"), tmp_path)
+        assert read_config(tmp_path)["defaults"]["output_language"] == "de"
 
     def test_api_llm_and_ollama(self, tmp_path, s3):
         env = prov_env(tmp_path, KB_LLM="groq", KB_LLM_API_KEY="gsk-test")
@@ -421,7 +422,7 @@ class TestProvision:
         path = tmp_path / "home" / ".kb" / "config.yaml"
         cfg = read_config(tmp_path)
         cfg["llm"] = {"provider": "groq", "groq_api_key": "k"}
-        cfg["defaults"]["output_language"] = "zh-HK"
+        cfg["defaults"]["output_language"] = "de"
         path.write_text(yaml.safe_dump(cfg))
         env = prov_env(tmp_path, KB_LLM="", KB_LANGUAGE="", KB_RECONFIGURE="1")
         result = run_provision(env, tmp_path)
@@ -977,3 +978,249 @@ class TestSplitSecrets:
         lines = bootstrap.health_failures(report, "research")
         assert "doctor --read-only" in lines[0]
         assert lines[1:] == ["  FAIL LLM / claude login: not logged in -> run claude auth login"]
+
+
+# ─── the reader profile ──────────────────────────────────────────────
+
+
+class TestReader:
+    def config(self, tmp_path):
+        return yaml.safe_load((tmp_path / "reader" / "reader.yaml").read_text())
+
+    def env(self, tmp_path, **extra):
+        return dirs_env(tmp_path, KB_READER_DIR=str(tmp_path / "reader"), **extra)
+
+    def on(self, tmp_path, **extra):
+        env = self.env(tmp_path, KB_NAMES="research work", COMPOSE_PROFILES="reader", **extra)
+        return env, bootstrap.run_init(env, say=lambda m: None)
+
+    def test_off_by_default(self, tmp_path):
+        result = bootstrap.run_init(self.env(tmp_path, KB_NAMES="research"), say=lambda m: None)
+        assert "reader" not in result.keys["kbs"]["research"]
+        assert "reader_login" not in result.keys
+        assert "research-reader" not in s3_identities(tmp_path)
+        assert not (tmp_path / "reader").exists()
+
+    @pytest.mark.parametrize(
+        "extra", [{"COMPOSE_PROFILES": "https, reader"}, {"KB_READER": "1"}]
+    )
+    def test_enabled_by_profile_or_flag(self, extra):
+        assert bootstrap.reader_enabled(extra)
+        assert not bootstrap.reader_enabled({"COMPOSE_PROFILES": "https,readers"})
+
+    def test_read_only_key_per_kb(self, tmp_path):
+        self.on(tmp_path)
+        ids = s3_identities(tmp_path)
+        assert ids["research-reader"]["actions"] == [
+            f"Read:{BUCKET}/kbs/research/*",
+            f"List:{BUCKET}/kbs/research/*",
+        ]
+        assert ids["work-reader"]["actions"][0] == f"Read:{BUCKET}/kbs/work/*"
+        # the other keys are unchanged
+        assert any(a.startswith("Write:") for a in ids["research-obsidian"]["actions"])
+        assert any(a.startswith("Tagging:") for a in ids["research-writer"]["actions"])
+
+    def test_reader_files_hold_hash_and_keys_never_the_password(self, tmp_path):
+        _, result = self.on(tmp_path)
+        login = result.keys["reader_login"]
+        rdir = tmp_path / "reader"
+        doc = yaml.safe_load((rdir / "reader.yaml").read_text())
+        assert doc["env_file"] == "reader.env"
+        kb = doc["kbs"]["research"]
+        assert kb["layout"] == "agent2kb"
+        assert kb["s3"] == {
+            "endpoint": "http://seaweedfs:8333",
+            "region": "us-east-1",
+            "bucket": BUCKET,
+            "prefix": "kbs/research/",
+            "access_key_env": "READER_RESEARCH_ACCESS_KEY",
+            "secret_key_env": "READER_RESEARCH_SECRET_KEY",
+        }
+        assert set(doc["kbs"]) == {"research", "work"}
+        assert "trust_proxy" not in doc
+        cred = result.keys["kbs"]["research"]["reader"]
+        assert cred["secret_key"] not in (rdir / "reader.yaml").read_text()
+        text = (rdir / "reader.env").read_text()
+        assert mode(rdir / "reader.env") == 0o600
+        assert f"READER_RESEARCH_SECRET_KEY='{cred['secret_key']}'" in text
+        assert f"READER_PASSWORD_HASH='{login['password_hash']}'" in text
+        assert login["password"] not in text
+        assert len(login["session_secret"]) >= 32
+        # the password is for `a2kb connect reader`, in the connect view only
+        connect = json.loads((tmp_path / "connect" / "connect.json").read_text())
+        assert connect["reader"] == {"user": "reader", "password": login["password"]}
+        assert "reader" not in json.loads((tmp_path / "mcpkeys" / "mcp.json").read_text())
+
+    def test_hash_is_pbkdf2_of_the_password(self, tmp_path):
+        import base64
+        import hashlib
+
+        _, result = self.on(tmp_path)
+        login = result.keys["reader_login"]
+        scheme, rounds, salt, digest = login["password_hash"].split("$")
+        assert scheme == "pbkdf2-sha256" and rounds == "100000"
+
+        def unb64(t):
+            return base64.urlsafe_b64decode(t + "=" * (-len(t) % 4))
+
+        again = hashlib.pbkdf2_hmac("sha256", login["password"].encode(), unb64(salt), 100000, 32)
+        assert unb64(digest) == again
+        assert "=" not in login["password_hash"]  # base64url without padding, like the reader
+
+    def test_idempotent(self, tmp_path):
+        env, first = self.on(tmp_path)
+        before = (tmp_path / "reader" / "reader.env").read_text()
+        again = bootstrap.run_init(env, say=lambda m: None)
+        assert again.added == []
+        assert again.keys["reader_login"] == first.keys["reader_login"]
+        assert (tmp_path / "reader" / "reader.env").read_text() == before
+
+    def test_reader_password_replaces_the_sign_in_only(self, tmp_path):
+        env, first = self.on(tmp_path)
+        old = first.keys["reader_login"]
+        s3_before = (tmp_path / "s3conf" / "s3.json").read_text()
+        said = []
+        bootstrap.run_reader_password(env, say=said.append)
+        keys = bootstrap.load_keys(tmp_path / "secrets" / "keys.json")
+        new = keys["reader_login"]
+        assert new["user"] == old["user"]
+        assert new["password"] != old["password"]
+        assert new["session_secret"] != old["session_secret"]  # ends existing sign-ins
+        assert new["password_hash"] == bootstrap.reader_password_hash(
+            new["password"], base64.urlsafe_b64decode(new["password_hash"].split("$")[2] + "==")
+        )
+        connect = json.loads((tmp_path / "connect" / "connect.json").read_text())
+        assert connect["reader"]["password"] == new["password"]
+        text = (tmp_path / "reader" / "reader.env").read_text()
+        assert new["password_hash"] in text and old["password_hash"] not in text
+        assert new["password"] not in text  # the reader keeps only the hash
+        assert (tmp_path / "s3conf" / "s3.json").read_text() == s3_before
+        assert any("restart reader" in line for line in said)
+        assert not any(new["password"] in line for line in said)
+
+    def test_reader_password_needs_the_profile(self, tmp_path):
+        env = self.env(tmp_path, KB_NAMES="research")
+        bootstrap.run_init(env, say=lambda m: None)
+        with pytest.raises(BootstrapError, match="COMPOSE_PROFILES=reader"):
+            bootstrap.run_reader_password(env, say=lambda m: None)
+
+    def test_hosts_port_and_domain(self, tmp_path):
+        self.on(
+            tmp_path,
+            KB_READER_PORT="8790",
+            KB_PUBLIC_HOST="192.0.2.10",
+            DOMAIN="kb.example.com",
+        )
+        doc = self.config(tmp_path)
+        assert doc["allow_hosts"] == [
+            "127.0.0.1:8790",
+            "localhost:8790",
+            "[::1]:8790",
+            "127.0.0.1:8780",  # the image's healthcheck, inside the container
+            "192.0.2.10:8790",
+            "read.kb.example.com",
+        ]
+        caddy = (tmp_path / "proxy" / "Caddyfile").read_text()
+        assert "read.kb.example.com {\n\treverse_proxy reader:8780\n}" in caddy
+
+    @pytest.mark.parametrize(
+        "extra, trusted",
+        [
+            ({}, False),
+            ({"DOMAIN": "kb.example.com"}, False),  # no proxy runs: the port is reached directly
+            ({"COMPOSE_PROFILES": "reader,https"}, False),  # Caddy without a site for the reader
+            ({"DOMAIN": "kb.example.com", "COMPOSE_PROFILES": "reader, https"}, True),
+            ({"KB_PUBLIC_READER_URL": "https://read.example.com"}, True),
+            ({"KB_PUBLIC_READER_URL": "read.example.com"}, False),
+        ],
+    )
+    def test_forwarded_addresses_are_trusted_only_behind_a_proxy(self, tmp_path, extra, trusted):
+        env = self.env(tmp_path, **{"COMPOSE_PROFILES": "reader", **extra})
+        bootstrap.run_init(env, say=lambda m: None)
+        assert self.config(tmp_path).get("trust_proxy", False) is trusted
+
+    @pytest.mark.parametrize(
+        "url, host",
+        [
+            ("https://Read.example.com/", "read.example.com"),
+            ("https://read.example.com:443", "read.example.com"),  # as browsers send it
+            ("http://read.example.com:443", "read.example.com:443"),
+            ("https://read.example.com:8443", "read.example.com:8443"),
+            ("https://[2001:db8::1]:8443", "[2001:db8::1]:8443"),
+        ],
+    )
+    def test_the_host_of_the_operators_own_proxy_is_allowed(self, tmp_path, url, host):
+        said = []
+        env = self.env(tmp_path, COMPOSE_PROFILES="reader", KB_PUBLIC_READER_URL=url)
+        bootstrap.run_init(env, say=said.append)
+        assert self.config(tmp_path)["allow_hosts"][-1] == host
+        assert bootstrap.public_reader_url(env) == url.rstrip("/")
+        assert not any("KB_PUBLIC_READER_URL" in m for m in said)
+
+    @pytest.mark.parametrize(
+        "url",
+        ["read.example.com", "ftp://read.example.com", "https://", "https://*", "https://a b.com",
+         "https://read.example.com:port", "https://[::1", "https://[*]",
+         "https://user:hunter2@read.example.com", "https://hunter2@read.example.com",
+         "https://u:12/hunter2@read.example.com", "https://u:hunter2#@read.example.com",
+         "https://read.example.com?token=hunter2", "https://read.example.com/#hunter2"],
+    )
+    def test_a_malformed_reader_url_is_reported_and_ignored(self, tmp_path, url):
+        said = []
+        env = self.env(tmp_path, COMPOSE_PROFILES="reader", KB_PUBLIC_READER_URL=url)
+        bootstrap.run_init(env, say=said.append)
+        assert any("KB_PUBLIC_READER_URL is ignored" in m for m in said)
+        assert not any("hunter2" in m for m in said)
+        doc = self.config(tmp_path)
+        assert doc["allow_hosts"] == ["127.0.0.1:8780", "localhost:8780", "[::1]:8780"]
+        assert "trust_proxy" not in doc
+        assert bootstrap.public_reader_url(env) == "http://127.0.0.1:8780"
+
+    def test_no_reader_site_without_the_profile(self, tmp_path):
+        env = self.env(tmp_path, KB_NAMES="research", DOMAIN="kb.example.com")
+        bootstrap.run_init(env, say=lambda m: None)
+        assert "read.kb.example.com" not in (tmp_path / "proxy" / "Caddyfile").read_text()
+
+    def test_bad_port(self, tmp_path):
+        with pytest.raises(BootstrapError, match="KB_READER_PORT"):
+            self.on(tmp_path, KB_READER_PORT="http")
+
+    def test_external_storage_gets_no_reader_keys(self, tmp_path):
+        said = []
+        env = self.env(
+            tmp_path, KB_NAMES="research", COMPOSE_PROFILES="reader", KB_S3_MODE="external"
+        )
+        result = bootstrap.run_init(env, say=said.append)
+        assert "reader_login" not in result.keys
+        assert any("KB_S3_MODE=external" in m for m in said)
+        assert not (tmp_path / "reader").exists()
+
+    def test_revoking_the_reader_key_of_a_listed_kb(self, tmp_path):
+        env, _ = self.on(tmp_path)
+        said = []
+        bootstrap.run_revoke(env, "work", "reader", say=said.append)
+        assert "work-reader" not in s3_identities(tmp_path)
+        assert "work-writer" in s3_identities(tmp_path)
+        doc = yaml.safe_load((tmp_path / "reader" / "reader.yaml").read_text())
+        assert set(doc["kbs"]) == {"research"}
+        assert any("restart reader" in m for m in said)
+        # revoked stays revoked while the profile is on, and init says so
+        again = bootstrap.run_init(env, say=lambda m: None)
+        assert again.revoked_in_use == ["work-reader"]
+
+    def test_rotating_the_reader_key_rewrites_its_file(self, tmp_path):
+        env, first = self.on(tmp_path)
+        old = first.keys["kbs"]["research"]["reader"]["secret_key"]
+        said = []
+        bootstrap.run_rotate(env, "research", "reader", say=said.append)
+        text = (tmp_path / "reader" / "reader.env").read_text()
+        assert old not in text
+        assert any("docker compose restart reader" in m for m in said)
+
+    def test_reader_role_needs_the_profile_once(self, tmp_path):
+        env = self.env(tmp_path, KB_NAMES="research")
+        bootstrap.run_init(env, say=lambda m: None)
+        with pytest.raises(BootstrapError, match="no reader key"):
+            bootstrap.rotate_credentials(tmp_path / "secrets", "research", "reader")
+        with pytest.raises(BootstrapError, match="--role must be one of"):
+            bootstrap.rotate_credentials(tmp_path / "secrets", "research", "admin")

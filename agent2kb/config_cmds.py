@@ -20,6 +20,8 @@ from agent2kb import config_v2
 from agent2kb.config import Resolved, default_user_config_path
 from agent2kb.config_v2 import ConfigError
 from agent2kb.language import describe_output_language
+from agent2kb.pasteable import in_text
+from agent2kb.pasteable import shown as as_shown
 
 # ─── a2kb list ─────────────────────────────────────────────────────────
 
@@ -344,14 +346,16 @@ def run_migrate(
         raw["storage"] = storage_block
     out = config_v2.with_kb(raw, new_name, entry)
     config_v2.write_v2(target, out)
-    console.print(f"[green]✓[/green] Added KB '{escape(new_name)}' to {escape(str(target))}")
+    console.print(f"[green]✓[/green] Added KB '{escape(new_name)}' to {escape(as_shown(target))}")
+    try_it = in_text("a2kb --config {} -p {} status", target, new_name, ticks=False)
     console.print(
-        f"[dim]Try it: a2kb --config {escape(str(target))} -p {escape(new_name)} status. "
+        f"[dim]Try it: {escape(try_it)}. "
         "The old setup keeps working; "
         "switching a project folder to a `kb: <name>` pointer is a separate, manual step. "
         "Keep the old .kb/config.yaml if another tool reads keys (e.g. groq_api_key) from it."
         " Note: while that folder still has the old file, `a2kb` run there refuses to use the "
         "migrated KB (a v2 KB takes only a `kb: <name>` pointer in a project folder); use "
         "`--config` / `$KB_CONFIG` from elsewhere until you switch the folder."
-        "[/dim]"
+        "[/dim]",
+        soft_wrap=True,
     )

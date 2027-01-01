@@ -31,6 +31,7 @@ from agent2kb.cli_models import cli_family, preflight_cli_model
 from agent2kb.errors import translate
 from agent2kb.extras import DIST_NAME
 from agent2kb.models import LLMProvider, ProfileConfig, bucket_name_problem
+from agent2kb.pasteable import in_text, shown
 from agent2kb.s3_client import S3Client, build_boto_config
 
 OK, FAIL, WARN, SKIP = "ok", "fail", "warn", "skip"
@@ -199,7 +200,7 @@ def check_config(profile: ProfileConfig, config_file: Optional[Path], report: Re
                 "config permissions",
                 WARN,
                 note,
-                f"Run: chmod 600 {path}  (the file holds secrets)",
+                f"Run: {in_text('chmod 600 {}', path, ticks=False)}  (the file holds secrets)",
             )
         else:
             report.add(sec, "config permissions", OK, f"{path} is private")
@@ -528,8 +529,8 @@ def _check_ollama(profile: ProfileConfig, report: Report) -> None:
             sec,
             "ollama chat model",
             FAIL,
-            f"'{chat}' is not installed at {profile.ollama_host}",
-            f"Run `ollama pull {chat}`, or set `model:` in the llm block to one that "
+            f"'{shown(chat)}' is not installed at {profile.ollama_host}",
+            f"Run {in_text('ollama pull {}', chat)}, or set `model:` in the llm block to one that "
             "`ollama list` shows.",
         )
     # Embeddings are optional (query falls back to keyword search): a separate warning.
@@ -548,8 +549,8 @@ def _check_ollama(profile: ProfileConfig, report: Report) -> None:
             sec,
             "ollama embedding model",
             WARN,
-            f"'{emb.model}' is not installed: queries use keyword search only",
-            f"Optional: `ollama pull {emb.model}` enables semantic search.",
+            f"'{shown(emb.model)}' is not installed: queries use keyword search only",
+            f"Optional: {in_text('ollama pull {}', emb.model)} enables semantic search.",
         )
 
 
@@ -825,7 +826,8 @@ def render(report: Report, console) -> None:
         detail = f" [dim]— {escape(c.detail)}[/dim]" if c.detail else ""
         console.print(f"  {sym} {escape(c.name)}{detail}")
         if c.hint and c.status in (FAIL, WARN):
-            console.print(f"      [dim]→ {escape(c.hint)}[/dim]")
+            # soft_wrap: a hint can hold a command to copy, which must stay on one line
+            console.print(f"      [dim]→ {escape(c.hint)}[/dim]", soft_wrap=True)
         for line in c.debug.splitlines():
             console.print(f"      [dim]{escape(line)}[/dim]", soft_wrap=True)
     counts = {s: sum(1 for c in report.checks if c.status == s) for s in (OK, WARN, FAIL)}

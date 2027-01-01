@@ -153,7 +153,7 @@ class TestCapText:
         assert len(out.encode()) < ms.MAX_RESULT_BYTES + 200
 
     def test_multibyte_boundary_is_safe(self):
-        out = ms.cap_text("港" * 50_000)
+        out = ms.cap_text("€" * 50_000)
         assert "[truncated" in out
         out.encode("utf-8")  # valid UTF-8, no split character
 

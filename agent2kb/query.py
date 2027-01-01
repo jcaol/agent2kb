@@ -277,7 +277,7 @@ class QueryEngine:
         idf = self._idf_cache  # set by _index_prefilter as side effect
 
         # Hybrid: union keyword prefilter with semantic top-N. Embeddings
-        # catch synonyms ("自我學習" ↔ "self-learning") and conceptual
+        # catch synonyms ("self-taught" ↔ "self-learning") and conceptual
         # relationships that keyword scoring misses. Semantic scores are
         # mapped to the IDF score range so they sort comparably.
         sem_scores = self._semantic_candidates(question, top_n=30)
@@ -733,7 +733,7 @@ class QueryEngine:
         # Resolve each link to a concrete S3 key. Try concept page first
         # (most wikilinks resolve there), then top-level wiki/.
         # Concept files are lowercase by convention (e.g. ``postgresql.md``,
-        # ``persistent-memory-持久記憶.md``) — but ``slugify`` preserves the
+        # ``persistent-memory-<local name>.md``) — but ``slugify`` preserves the
         # input case. Lowercase the slug here so wikilinks like
         # ``[[PostgreSQL]]`` resolve to ``concepts/postgresql.md``.
         prefix = self.profile.prefix

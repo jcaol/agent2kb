@@ -36,6 +36,91 @@ jobs:
         # tests/integration needs a live S3 endpoint (KB_IT_S3_ENDPOINT) and skips itself here
         run: pytest -q
 
+  shell:
+    name: Shell scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Part of the runner image. People pipe install.sh into bash, so it is held to this too.
+      - name: shellcheck
+        run: shellcheck -S warning install.sh scripts/*.sh docker/*.sh
+
+  package:
+    name: Wheel install
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Build the wheel
+        run: pip wheel --no-deps -w dist .
+      # Data files missing from the wheel only show up after a real install, never in the
+      # editable install the test job uses.
+      - name: Every packaged data file is in the wheel
+        run: |
+          missing=0
+          listing=$(python -m zipfile -l dist/*.whl)
+          for f in $(git ls-files agent2kb | grep -v '\.py$'); do
+            grep -qF "$f" <<<"$listing" || { echo "missing from the wheel: $f"; missing=1; }
+          done
+          exit $missing
+      - name: Install into a clean venv and run it
+        run: |
+          python -m venv /tmp/wheel-venv
+          /tmp/wheel-venv/bin/pip install dist/*.whl
+          cd /tmp
+          version=$(/tmp/wheel-venv/bin/a2kb --version)
+          echo "$version"
+          want=$(grep -m1 '^version' "$GITHUB_WORKSPACE/pyproject.toml" | cut -d'"' -f2)
+          [ "$version" = "agent2kb $want" ]
+          /tmp/wheel-venv/bin/a2kb --help > /dev/null
+
+  integration:
+    name: S3 integration (SeaweedFS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # A throwaway server inside the job; these keys exist nowhere else
+      KB_IT_S3_ENDPOINT: http://127.0.0.1:18333
+      KB_IT_ACCESS_KEY: ITACCESSKEY
+      KB_IT_SECRET_KEY: ITSECRETKEY123456
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: pip install -e ".[dev]"
+      # The same SeaweedFS image as docker-compose.yml. A real server, not moto: moto does
+      # not check signatures or bucket names, which some of these tests are about.
+      - name: Start SeaweedFS
+        run: |
+          printf '%s' '{"identities":[{"name":"it","credentials":[{"accessKey":"'"$KB_IT_ACCESS_KEY"'","secretKey":"'"$KB_IT_SECRET_KEY"'"}],"actions":["Admin","Read","Write","List"]}]}' > /tmp/s3it.json
+          image=$(grep -m1 -o 'chrislusf/seaweedfs:[^[:space:]]*' docker-compose.yml)
+          docker run -d --name seaweedfs -p 127.0.0.1:18333:8333 \
+            -v /tmp/s3it.json:/etc/s3it.json:ro "$image" \
+            server -dir=/data -ip=127.0.0.1 -ip.bind=0.0.0.0 -volume.max=100 \
+            -master.volumeSizeLimitMB=64 -filer -s3 -s3.port=8333 -s3.config=/etc/s3it.json
+          for _ in $(seq 1 60); do
+            curl -s -o /dev/null "$KB_IT_S3_ENDPOINT" && exit 0
+            sleep 1
+          done
+          docker logs seaweedfs
+          exit 1
+      - name: Integration tests
+        run: pytest tests/integration -v
+      - name: SeaweedFS log
+        if: failure()
+        run: docker logs seaweedfs
+
   gitleaks:
     name: Secret scan
     runs-on: ubuntu-latest

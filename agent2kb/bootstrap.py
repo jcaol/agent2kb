@@ -5,8 +5,10 @@
 ``init``       before SeaweedFS starts: generate the S3 identities (an admin key, and per KB a
                ``<kb>-writer`` key for agent2kb and a ``<kb>-obsidian`` key for the Obsidian
                plugin, each scoped to ``kbs/<kb>/*``), the MCP port and token per KB, and the
-               Caddyfile when a domain is set. Keys are random, written with mode 0600 into the
-               secrets volume, and never regenerated or overwritten.
+               Caddyfile when a domain is set. With the reader profile on, also a read-only
+               ``<kb>-reader`` key per KB, a sign-in, and the reader's config files. Keys are
+               random, written with mode 0600 into the secrets volume, and never regenerated
+               or overwritten.
 ``provision``  once S3 answers: create the bucket and the v2 config, then each KB in
                ``KB_NAMES`` through the same code as ``a2kb new`` (existing KBs untouched).
 ``crontab``    write the supercronic crontab for the KBs in the config.
@@ -18,6 +20,8 @@ only place that names them. See docs/docker.md.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import ipaddress
 import json
 import os
@@ -33,30 +37,48 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional
 from urllib.parse import urlsplit
 
+import yaml
+
 from agent2kb import config_v2
 from agent2kb.config_v2 import ConfigError
+from agent2kb.pasteable import in_text
 
 # keys.json (with the admin key) lives in one volume that only kb-init and kb-provision mount.
 # Everything else gets a derived copy with just what it needs, in its own volume:
 #   s3.json       -> SeaweedFS (all identities, no way to tell them apart from the server's view)
 #   connect.json  -> the kb service, for `a2kb connect` (Obsidian keys and MCP tokens, no admin)
 #   mcp.json      -> the kb-mcp service (MCP ports and tokens only)
+#   reader.yaml + reader.env -> the reader service (read-only keys, sign-in hash; no password)
 SECRETS_ENV = "KB_SECRETS_DIR"
 S3CONF_ENV = "KB_S3CONF_DIR"
 CONNECT_ENV = "KB_CONNECT_DIR"
 MCPKEYS_ENV = "KB_MCPKEYS_DIR"
 PROXY_ENV = "KB_PROXY_DIR"
+READER_DIR_ENV = "KB_READER_DIR"
 DEFAULT_SECRETS_DIR = "/secrets"
 DEFAULT_S3CONF_DIR = "/s3conf"
 DEFAULT_CONNECT_DIR = "/connect"
 DEFAULT_MCPKEYS_DIR = "/mcpkeys"
 DEFAULT_PROXY_DIR = "/proxy"
+DEFAULT_READER_DIR = "/reader"
 KEYS_FILE = "keys.json"
 S3_FILE = "s3.json"
 CONNECT_FILE = "connect.json"
 MCP_FILE = "mcp.json"
+READER_CONFIG_FILE = "reader.yaml"
+READER_SECRETS_FILE = "reader.env"
 
+#: Every KB has these keys.
 ROLES = ("writer", "obsidian")
+#: Only while the reader profile is on (agent2reader in a browser): read and list, no write.
+READER_ROLE = "reader"
+ALL_ROLES = ROLES + (READER_ROLE,)
+#: What each key may do inside its KB's prefix.
+_ROLE_VERBS = {
+    "writer": ("Read", "Write", "List", "Tagging"),
+    "obsidian": ("Read", "Write", "List"),
+    READER_ROLE: ("Read", "List"),
+}
 
 DEFAULT_BUCKET = "kb-data"
 DEFAULT_REGION = "us-east-1"
@@ -67,6 +89,11 @@ DEFAULT_S3_PORT = 8333
 MCP_PORT_BASE = 8765
 MCP_PORT_COUNT = 10
 DEFAULT_KB_NAMES = "research"
+#: The reader's port inside its container; the host side is KB_READER_PORT.
+READER_PORT = 8780
+READER_USER = "reader"
+#: PBKDF2 rounds of the reader's password hash: the most the reader's Workers build accepts.
+READER_HASH_ITERATIONS = 100_000
 
 _NAME_SPLIT = re.compile(r"[,\s]+")
 # \Z, not $: "$" also matches before a trailing newline, which would reach the Caddyfile.
@@ -118,6 +145,30 @@ def proxy_dir(env: Mapping[str, str]) -> Path:
     return Path(env.get(PROXY_ENV) or DEFAULT_PROXY_DIR)
 
 
+def reader_dir(env: Mapping[str, str]) -> Path:
+    return Path(env.get(READER_DIR_ENV) or DEFAULT_READER_DIR)
+
+
+def _profiles(env: Mapping[str, str]) -> set[str]:
+    return {p.strip().lower() for p in (env.get("COMPOSE_PROFILES") or "").split(",")}
+
+
+def reader_enabled(env: Mapping[str, str]) -> bool:
+    """The ``reader`` compose profile is on: ``COMPOSE_PROFILES`` names it (or ``KB_READER=1``).
+
+    Compose passes ``COMPOSE_PROFILES`` from ``.env`` to kb-init; ``--profile reader`` on the
+    command line is invisible here, so the docs set it in ``.env``.
+    """
+    return "reader" in _profiles(env) or (env.get("KB_READER") or "").strip().lower() in _TRUE
+
+
+def reader_port(env: Mapping[str, str]) -> int:
+    value = (env.get("KB_READER_PORT") or str(READER_PORT)).strip()
+    if not value.isdigit() or not 1 <= int(value) <= 65535:
+        raise BootstrapError(f"KB_READER_PORT '{value}' is not a port number.")
+    return int(value)
+
+
 def is_external(env: Mapping[str, str]) -> bool:
     return (env.get("KB_S3_MODE") or "bundled").strip().lower() == "external"
 
@@ -150,7 +201,23 @@ def parse_names(value: Optional[str], *, what: str = "KB_NAMES") -> list[str]:
 
 
 def kb_names(env: Mapping[str, str]) -> list[str]:
-    return parse_names(env.get("KB_NAMES") or DEFAULT_KB_NAMES)
+    """``KB_NAMES``, plus the sample KB (``KB_SAMPLE``) when one is named."""
+    names = parse_names(env.get("KB_NAMES") or DEFAULT_KB_NAMES)
+    sample = sample_name(env)
+    if sample and sample not in names:
+        names.append(sample)
+    return names
+
+
+def sample_name(env: Mapping[str, str]) -> Optional[str]:
+    """``KB_SAMPLE``: a KB that gets the bundled sample when it is created, and no cron jobs."""
+    value = (env.get("KB_SAMPLE") or "").strip()
+    if not value:
+        return None
+    names = parse_names(value, what="KB_SAMPLE")
+    if len(names) != 1:
+        raise BootstrapError("KB_SAMPLE names one KB, e.g. KB_SAMPLE=sample.")
+    return names[0]
 
 
 def mcp_names(env: Mapping[str, str], names: list[str]) -> list[str]:
@@ -239,15 +306,19 @@ def _credential() -> dict:
 # ─── identities (before SeaweedFS starts) ───────────────────────────
 
 
-def identity_actions(bucket: str, prefix: str, *, tagging: bool = True) -> list[str]:
+def identity_actions(
+    bucket: str, prefix: str, *, tagging: bool = True, verbs: Optional[tuple] = None
+) -> list[str]:
     """SeaweedFS actions limited to one prefix: ``Read:<bucket>/<prefix>*`` and so on."""
-    verbs = ["Read", "Write", "List"] + (["Tagging"] if tagging else [])
+    if verbs is None:
+        verbs = ("Read", "Write", "List") + (("Tagging",) if tagging else ())
     return [f"{verb}:{bucket}/{prefix}*" for verb in verbs]
 
 
 def render_connect_json(keys: dict) -> dict:
-    """What `a2kb connect` needs: Obsidian keys (or their revoked markers) and MCP tokens."""
-    return {
+    """What `a2kb connect` needs: Obsidian keys (or their revoked markers), MCP tokens, and
+    the reader's sign-in when there is one."""
+    doc = {
         "version": 1,
         "bucket": keys.get("bucket"),
         "kbs": {
@@ -257,6 +328,10 @@ def render_connect_json(keys: dict) -> dict:
         },
         "mcp": keys.get("mcp", {}),
     }
+    login = keys.get("reader_login")
+    if login:
+        doc["reader"] = {"user": login["user"], "password": login["password"]}
+    return doc
 
 
 def render_mcp_json(keys: dict) -> dict:
@@ -297,7 +372,8 @@ def render_s3_json(keys: dict) -> dict:
 
     The admin identity creates the bucket (only ``a2kb bootstrap`` uses it). agent2kb signs as
     ``<kb>-writer``; the Obsidian plugin as ``<kb>-obsidian`` (read, write and list, no
-    tagging). Both are limited to ``kbs/<kb>/``.
+    tagging); the browser reader, when on, as ``<kb>-reader`` (read and list only). All are
+    limited to ``kbs/<kb>/``.
     """
     bucket = keys["bucket"]
     admin = keys["admin"]
@@ -309,17 +385,17 @@ def render_s3_json(keys: dict) -> dict:
         }
     ]
     for name, entry in keys.get("kbs", {}).items():
-        for role, tagging in (("writer", True), ("obsidian", False)):
-            cred = entry[role]
-            if is_revoked(cred):
-                continue  # kept in keys.json as a marker, never answered by S3
+        for role in ALL_ROLES:
+            cred = entry.get(role)
+            if cred is None or is_revoked(cred):
+                continue  # revoked: kept in keys.json as a marker, never answered by S3
             identities.append(
                 {
                     "name": f"{name}-{role}",
                     "credentials": [
                         {"accessKey": cred["access_key"], "secretKey": cred["secret_key"]}
                     ],
-                    "actions": identity_actions(bucket, kb_prefix(name), tagging=tagging),
+                    "actions": identity_actions(bucket, kb_prefix(name), verbs=_ROLE_VERBS[role]),
                 }
             )
     return {"identities": identities}
@@ -345,12 +421,14 @@ def ensure_identities(
     external: bool = False,
     port_base: int = MCP_PORT_BASE,
     views: Optional[ViewDirs] = None,
+    reader: bool = False,
 ) -> InitResult:
     """Create what is missing in ``keys.json`` (and the s3.json derived from it).
 
     Existing keys and tokens are never replaced, KBs missing from ``names`` keep theirs
     (removing a name does not revoke anything), and a changed bucket name is refused: the
-    bucket is baked into the scoped identities.
+    bucket is baked into the scoped identities. ``reader`` adds a read-only key per KB and the
+    reader's sign-in; turning it off later revokes nothing (like removing a name).
     """
     keys_path = sdir / KEYS_FILE
     keys = load_keys(keys_path)
@@ -375,10 +453,13 @@ def ensure_identities(
             entry = kbs.setdefault(name, {})
             if entry and all(r in entry and is_revoked(entry[r]) for r in ROLES):
                 entry.clear()  # a fully revoked KB that is listed again starts over
-            for role in ROLES:
+            for role in ROLES + ((READER_ROLE,) if reader else ()):
                 if role not in entry:
                     entry[role] = _credential()
                     added.append(f"{name}-{role}")
+        if reader and "reader_login" not in keys:
+            keys["reader_login"] = new_reader_login()
+            added.append("reader-login")
 
     tokens = keys.setdefault("mcp", {})
     taken = {int(v["port"]) for v in tokens.values()}
@@ -404,10 +485,11 @@ def ensure_identities(
         unlisted = [
             n
             for n, e in kbs.items()
-            if n not in names and any(r in e and not is_revoked(e[r]) for r in ROLES)
+            if n not in names and any(r in e and not is_revoked(e[r]) for r in ALL_ROLES)
         ]
+        in_use = ROLES + ((READER_ROLE,) if reader else ())
         revoked_in_use = [
-            f"{n}-{r}" for n in names for r in ROLES if is_revoked(kbs.get(n, {}).get(r, {}))
+            f"{n}-{r}" for n in names for r in in_use if is_revoked(kbs.get(n, {}).get(r, {}))
         ]
     return InitResult(
         keys=keys,
@@ -449,11 +531,14 @@ def _save_keys(sdir: Path, keys: dict, views: Optional[ViewDirs]) -> bool:
     return write_views(keys, views or ViewDirs.together(sdir), external=False)
 
 
-def _roles(role: Optional[str]) -> list[str]:
+def _roles(role: Optional[str], entry: Mapping) -> list[str]:
+    """The roles a change applies to: the one named, or every key the KB has."""
     if role is None:
-        return list(ROLES)
-    if role not in ROLES:
-        raise BootstrapError(f"--role must be one of: {', '.join(ROLES)}.")
+        return [r for r in ALL_ROLES if r in entry or r in ROLES]
+    if role not in ALL_ROLES:
+        raise BootstrapError(f"--role must be one of: {', '.join(ALL_ROLES)}.")
+    if role not in entry:
+        raise BootstrapError(f"KB has no {role} key (the reader profile was never on).")
     return [role]
 
 
@@ -472,12 +557,12 @@ def revoke_credentials(
     needs the KB out of KB_NAMES first; ``rotate`` replaces a key instead.
     """
     keys, _ = _load_for_change(sdir, kb, external)
-    roles = _roles(role)
+    roles = _roles(role, keys["kbs"][kb])
     if kb in listed and (role is None or role == "writer"):
         raise BootstrapError(
             f"KB '{kb}' is still in KB_NAMES, and its writer key is the one agent2kb uses. Replace "
-            f"keys with `a2kb bootstrap rotate {kb}`, revoke only the Obsidian key with "
-            f"`--role obsidian`, or remove '{kb}' from KB_NAMES first."
+            f"keys with {in_text('a2kb bootstrap rotate {}', kb)}, revoke only the Obsidian key "
+            f"with `--role obsidian`, or remove '{kb}' from KB_NAMES first."
         )
     entry = keys["kbs"][kb]
     todo = [r for r in roles if r in entry and not is_revoked(entry[r])]
@@ -510,10 +595,16 @@ def rotate_credentials(
         _write_private(sdir / KEYS_FILE, json.dumps(keys, indent=2) + "\n")
         write_views(keys, views or ViewDirs.together(sdir), external=False)
         return KeyChange(kb, ["mcp"])
-    roles = _roles(role)
+    roles = _roles(role, keys["kbs"][kb])
     for r in roles:
         keys["kbs"][kb][r] = _credential()
     return KeyChange(kb, roles, s3_json_changed=_save_keys(sdir, keys, views))
+
+
+def _refresh_reader(env: Mapping[str, str], say: Callable[[str], None]) -> None:
+    """Rewrite the reader's files after a key change (kb-init mounts their volume)."""
+    keys = load_keys(secrets_dir(env) / KEYS_FILE)
+    write_reader_view(env, keys, kb_names(env), say)
 
 
 def run_revoke(
@@ -532,10 +623,13 @@ def run_revoke(
         return change
     say(f"Revoked: {', '.join(f'{kb}-{r}' for r in change.roles)} (marked in keys.json).")
     say(f"SeaweedFS reads its identities only at start: run `{_RESTART_S3}` to apply it.")
+    if READER_ROLE in change.roles:
+        _refresh_reader(env, say)
+        say("The reader no longer lists it after `docker compose restart reader`.")
     if "obsidian" in change.roles:
         say(
             f"Obsidian devices using it stop syncing after that. For a new key: "
-            f"`a2kb bootstrap rotate {kb} --role obsidian`."
+            f"{in_text('a2kb bootstrap rotate {} --role obsidian', kb)}."
         )
     return change
 
@@ -548,6 +642,8 @@ def run_rotate(
     )
     what = [f"{kb} MCP token" if r == "mcp" else f"{kb}-{r}" for r in change.roles]
     say(f"Rotated: {', '.join(what)}.")
+    if READER_ROLE in change.roles:
+        _refresh_reader(env, lambda m: None)
     steps = []
     if change.s3_json_changed:
         steps.append(
@@ -561,16 +657,43 @@ def run_rotate(
         )
     if "writer" in change.roles or "mcp" in change.roles:
         steps.append("`docker compose restart kb-mcp`: it reads its key or token only at start")
+    if READER_ROLE in change.roles:
+        steps.append("`docker compose restart reader`: it reads its keys only at start")
     if steps:
         say("To apply it, in this order:")
     for n, step in enumerate(steps, 1):
         say(f"  {n}. {step}")
     if "obsidian" in change.roles:
+        show = in_text("docker compose exec kb a2kb connect obsidian {} --show-secret", kb)
         say(
-            f"Then show the new Obsidian key: `docker compose exec kb a2kb connect obsidian {kb} "
-            "--show-secret`, and enter it in Remotely Save on every device."
+            f"Then show the new Obsidian key: {show}, and enter it in Remotely Save on every "
+            "device."
         )
     return change
+
+
+def run_reader_password(env: Mapping[str, str], say: Callable[[str], None] = print) -> None:
+    """A new password (and session secret) for the reader's sign-in.
+
+    The new session secret ends every existing sign-in once the reader restarts, so a leaked
+    password or a lost phone is dealt with by this one command. The S3 keys are untouched.
+    """
+    sdir = secrets_dir(env)
+    keys = load_keys(sdir / KEYS_FILE)
+    if "reader_login" not in keys:
+        raise BootstrapError(
+            "There is no reader sign-in yet: put COMPOSE_PROFILES=reader in .env and run "
+            "`docker compose up -d` first."
+        )
+    user = keys["reader_login"]["user"]
+    keys["reader_login"] = new_reader_login()
+    keys["reader_login"]["user"] = user
+    _save_keys(sdir, keys, view_dirs(env))
+    _refresh_reader(env, lambda m: None)
+    say("New reader password made; every existing sign-in ends when the reader restarts.")
+    say("To apply it:")
+    say("  1. `docker compose restart reader`")
+    say("  2. `docker compose exec kb a2kb connect reader --show-secret` shows the new password")
 
 
 # ─── public addresses (what clients outside Docker use) ─────────────
@@ -623,11 +746,196 @@ def public_mcp_url(env: Mapping[str, str], kb: str, port: int) -> str:
     return f"http://{shown}:{port}/mcp"
 
 
+# ─── the reader (agent2reader in a browser) ─────────────────────────
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def reader_password_hash(
+    password: str, salt: bytes, iterations: int = READER_HASH_ITERATIONS
+) -> str:
+    """``pbkdf2-sha256$<iterations>$<salt>$<hash>`` (base64url), the reader's own format."""
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations, 32)
+    return f"pbkdf2-sha256${iterations}${_b64url(salt)}${_b64url(digest)}"
+
+
+def new_reader_login() -> dict:
+    """One sign-in for the reader: random password, its hash, and the cookie signing secret.
+
+    The password stays in keys.json and connect.json (for `a2kb connect reader`); the reader
+    container only ever gets the hash.
+    """
+    password = "".join(secrets.choice(_ALNUM) for _ in range(24))
+    return {
+        "user": READER_USER,
+        "password": password,
+        "password_hash": reader_password_hash(password, secrets.token_bytes(16)),
+        "session_secret": _b64url(secrets.token_bytes(48)),
+    }
+
+
+def _reader_env_name(kb: str, what: str) -> str:
+    return f"READER_{kb.upper().replace('-', '_')}_{what}"
+
+
+def _own_reader_url(env: Mapping[str, str]) -> tuple[str, str]:
+    """``KB_PUBLIC_READER_URL`` and the Host header it gives; ``("", "")`` when unset or bad.
+
+    An `@`, a query or a fragment is bad too: the address is logged and printed, and those are
+    where a password or token would be, also when it is not written as urlsplit expects.
+    """
+    url = (env.get("KB_PUBLIC_READER_URL") or "").strip().rstrip("/")
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname or "", parts.port
+        if ":" in host:
+            host = f"[{ipaddress.IPv6Address(host)}]"
+    except ValueError:  # a port that is no number, an unclosed [
+        return "", ""
+    if re.search(r"[@?#]", url) or parts.scheme not in ("http", "https"):
+        return "", ""
+    # The name goes into the reader's allow_hosts, so nothing like `*` may pass.
+    if not re.fullmatch(r"[a-z0-9._-]+|\[.+\]", host):
+        return "", ""
+    # Browsers leave the scheme's own port out of the Host header.
+    if port is not None and port != {"http": 80, "https": 443}[parts.scheme]:
+        host = f"{host}:{port}"
+    return url, host
+
+
+def reader_url_problem(env: Mapping[str, str]) -> Optional[str]:
+    """Why a ``KB_PUBLIC_READER_URL`` that is set is not used, or None."""
+    if not (env.get("KB_PUBLIC_READER_URL") or "").strip() or _own_reader_url(env)[0]:
+        return None
+    return (
+        "KB_PUBLIC_READER_URL is ignored: it is not an address like https://read.example.com "
+        "(http or https and a host name, without a user name, password, query or fragment)."
+    )
+
+
+def behind_proxy(env: Mapping[str, str]) -> bool:
+    """A reverse proxy is in front of the reader: Caddy (DOMAIN *and* the https profile), or
+    the operator's own (``KB_PUBLIC_READER_URL``). DOMAIN alone starts no proxy."""
+    caddy = bool(domain_of(env)) and "https" in _profiles(env)
+    return caddy or bool(_own_reader_url(env)[0])
+
+
+def reader_hosts(env: Mapping[str, str]) -> list[str]:
+    """Host headers the reader answers: the published port on loopback (and on KB_PUBLIC_HOST),
+    ``read.<DOMAIN>`` behind Caddy and the host of KB_PUBLIC_READER_URL behind another proxy.
+    Anything else gets 421 (DNS rebinding)."""
+    port = reader_port(env)
+    hosts = [f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"]
+    if port != READER_PORT:
+        # The image's healthcheck asks for 127.0.0.1:8780 from inside the container, whatever
+        # port the host publishes; without it a changed KB_READER_PORT reads as unhealthy.
+        hosts.append(f"127.0.0.1:{READER_PORT}")
+    host = public_host(env)
+    if not is_loopback_host(host):
+        shown = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        hosts.append(f"{shown}:{port}")
+    domain = domain_of(env)
+    if domain:
+        hosts.append(f"read.{domain}")
+    own = _own_reader_url(env)[1]
+    if own and own not in hosts:
+        hosts.append(own)
+    return hosts
+
+
+def public_reader_url(env: Mapping[str, str]) -> str:
+    explicit = _own_reader_url(env)[0]
+    if explicit:
+        return explicit
+    domain = domain_of(env)
+    if domain:
+        return f"https://read.{domain}"
+    host = public_host(env)
+    shown = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return f"http://{shown}:{reader_port(env)}"
+
+
+def render_reader_files(
+    keys: dict, names: list[str], env: Mapping[str, str], *, endpoint: str
+) -> tuple[str, str, list[str]]:
+    """``reader.yaml``, ``reader.env`` and the KBs they serve (listed, with a live reader key).
+
+    The YAML names environment variables only; the secrets (read-only S3 keys, the password
+    hash, the session secret) are in the env file next to it, which the reader loads itself.
+    """
+    login = keys["reader_login"]
+    lines = [
+        f"READER_LOGIN_USER='{login['user']}'",
+        f"READER_PASSWORD_HASH='{login['password_hash']}'",
+        f"READER_SESSION_SECRET='{login['session_secret']}'",
+    ]
+    kbs: dict = {}
+    served: list[str] = []
+    for name in names:
+        cred = (keys.get("kbs") or {}).get(name, {}).get(READER_ROLE)
+        if not cred or is_revoked(cred):
+            continue
+        access, secret = _reader_env_name(name, "ACCESS_KEY"), _reader_env_name(name, "SECRET_KEY")
+        lines += [f"{access}='{cred['access_key']}'", f"{secret}='{cred['secret_key']}'"]
+        kbs[name] = {
+            "layout": "agent2kb",
+            "s3": {
+                "endpoint": endpoint,
+                "region": DEFAULT_REGION,
+                "bucket": keys["bucket"],
+                "prefix": kb_prefix(name),
+                "access_key_env": access,
+                "secret_key_env": secret,
+            },
+        }
+        served.append(name)
+    doc: dict = {"env_file": READER_SECRETS_FILE, "allow_hosts": reader_hosts(env)}
+    if behind_proxy(env):
+        # Client address from X-Forwarded-For. Without a proxy anyone could send that header
+        # and get round the reader's limit on sign-in attempts per address.
+        doc["trust_proxy"] = True
+    doc["kbs"] = kbs
+    head = (
+        "# Generated by `a2kb bootstrap init`; rewritten on every `docker compose up`.\n"
+        "# Read-only keys, one per KB; the secrets are in reader.env. See docs/docker.md.\n"
+    )
+    config = head + yaml.safe_dump(doc, sort_keys=False, default_flow_style=False)
+    return config, "\n".join(lines) + "\n", served
+
+
+def write_reader_view(
+    env: Mapping[str, str], keys: dict, names: list[str], say: Callable[[str], None]
+) -> list[str]:
+    """Write the reader's two files when the profile is on; the KBs it will serve."""
+    if not reader_enabled(env) or "reader_login" not in keys:
+        return []
+    endpoint = (env.get("KB_S3_INTERNAL_ENDPOINT") or INTERNAL_ENDPOINT).strip().rstrip("/")
+    config, secrets_text, served = render_reader_files(keys, names, env, endpoint=endpoint)
+    out = reader_dir(env)
+    _write_if_changed(out / READER_SECRETS_FILE, secrets_text)
+    _write_if_changed(out / READER_CONFIG_FILE, config)
+    problem = reader_url_problem(env)
+    if problem:
+        say(f"WARNING: {problem}")
+    if served:
+        say(f"Reader: {', '.join(served)} at {public_reader_url(env)} (read-only keys).")
+    else:
+        say("Reader: no KB has a reader key; it will refuse to start.")
+    return served
+
+
 # ─── Caddyfile ──────────────────────────────────────────────────────
 
 
 def render_caddyfile(
-    domain: str, email: str, mcp: Mapping[str, int], *, bundled_s3: bool = True
+    domain: str,
+    email: str,
+    mcp: Mapping[str, int],
+    *,
+    bundled_s3: bool = True,
+    reader: bool = False,
 ) -> str:
     """Caddyfile: ``s3.<domain>`` -> SeaweedFS, ``mcp.<domain>/<kb>/...`` -> that KB's server.
 
@@ -653,6 +961,8 @@ def render_caddyfile(
             "\t}",
         ]
     lines += ['\trespond "not found: use /<kb>/mcp" 404', "}", ""]
+    if reader:
+        lines += [f"read.{domain} {{", f"\treverse_proxy reader:{READER_PORT}", "}", ""]
     return "\n".join(lines)
 
 
@@ -664,6 +974,14 @@ def run_init(env: Mapping[str, str], say: Callable[[str], None] = print) -> Init
     names = kb_names(env)
     mcp = mcp_names(env, names)
     external = is_external(env)
+    reader = reader_enabled(env)
+    if reader and external:
+        say(
+            "NOTE: the reader profile makes its read-only keys in the bundled SeaweedFS only. "
+            "With KB_S3_MODE=external, give it a read-only key from your provider by hand "
+            "(agent2reader's docs/docker.md)."
+        )
+        reader = False
     result = ensure_identities(
         secrets_dir(env),
         names,
@@ -672,6 +990,7 @@ def run_init(env: Mapping[str, str], say: Callable[[str], None] = print) -> Init
         external=external,
         port_base=mcp_port_base(env),
         views=view_dirs(env),
+        reader=reader,
     )
     if result.added:
         say(f"Generated: {', '.join(result.added)} (in {secrets_dir(env)}, mode 0600).")
@@ -686,28 +1005,35 @@ def run_init(env: Mapping[str, str], say: Callable[[str], None] = print) -> Init
                 else "unchanged."
             )
         )
+    in_init = "docker compose run --rm kb-init a2kb bootstrap "
     for name in result.unlisted:
+        revoke = in_text(in_init + "revoke {}", name, ticks=False)
         say(
             f"WARNING: '{name}' is not in KB_NAMES but its keys still work (nothing is revoked "
             f"automatically, so its data stays reachable). If it is gone for good: "
-            f"docker compose run --rm kb-init a2kb bootstrap revoke {name}  (then {_RESTART_S3})"
+            f"{revoke}  (then {_RESTART_S3})"
         )
     for item in result.revoked_in_use:
         kb, _, role = item.rpartition("-")
-        say(
-            f"NOTE: the {role} key of '{kb}' is revoked. For a new one: "
-            f"docker compose run --rm kb-init a2kb bootstrap rotate {kb} --role {role}"
-        )
+        rotate = in_text(in_init + "rotate {} --role {}", kb, role, ticks=False)
+        say(f"NOTE: the {role} key of '{kb}' is revoked. For a new one: {rotate}")
+    if reader:
+        write_reader_view(env, result.keys, names, say)
     domain = domain_of(env)
     out = proxy_dir(env) / "Caddyfile"
     if domain:
         ports = {n: int(result.keys["mcp"][n]["port"]) for n in mcp}
         text = render_caddyfile(
-            domain, (env.get("ACME_EMAIL") or "").strip(), ports, bundled_s3=not external
+            domain,
+            (env.get("ACME_EMAIL") or "").strip(),
+            ports,
+            bundled_s3=not external,
+            reader=reader,
         )
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text)
-        say(f"Wrote {out} for s3.{domain} and mcp.{domain}.")
+        sites = [f"s3.{domain}", f"mcp.{domain}"] + ([f"read.{domain}"] if reader else [])
+        say(f"Wrote {out} for {', '.join(sites)}.")
     elif out.exists():
         out.unlink()
     return result
@@ -723,6 +1049,7 @@ class ProvisionResult:
     existing: list[str] = field(default_factory=list)
     bucket_created: bool = False
     rekeyed: list[str] = field(default_factory=list)  # existing KBs given a rotated writer key
+    sampled: list[str] = field(default_factory=list)  # files of the sample copied in
     #: ``.env`` settings that differ from the stored config (secrets named, never shown).
     mismatches: list[str] = field(default_factory=list)
     reconfigured: bool = False  # KB_RECONFIGURE=1 applied them
@@ -1016,7 +1343,7 @@ def provision(
             if is_revoked(keys["kbs"][n].get("writer", {})):
                 raise BootstrapError(
                     f"The writer key of KB '{n}' is revoked. Issue a new one: "
-                    f"`a2kb bootstrap rotate {n} --role writer`, then `{_RESTART_S3}`."
+                    f"{in_text('a2kb bootstrap rotate {} --role writer', n)}, then `{_RESTART_S3}`."
                 )
 
     # What goes into a brand-new file; an existing file keeps its own.
@@ -1078,10 +1405,18 @@ def provision(
         )
 
     known = set(existing.kbs) if existing else set()
+    sample = sample_name(env)
+    # There from before the sample KB is created until its pages are copied, so that a run that
+    # fails in between is finished by the next one. Without it a KB that exists is not seeded:
+    # pages you deleted from the sample must not come back with every `up`.
+    unseeded = config_path.with_name(f".sample-pending-{sample}")
     for name in names:
         if name in known:
             result.existing.append(name)
             continue
+        if name == sample:
+            unseeded.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            unseeded.touch(mode=0o600)
         extra = None
         if not external:
             cred = keys["kbs"][name]["writer"]
@@ -1106,7 +1441,32 @@ def provision(
     if not external:
         result.rekeyed = _sync_writer_keys(config_path, keys, [n for n in names if n in known])
         _verify_writers(env, config_path, names, make_client)
+    if sample and unseeded.exists():
+        result.sampled = _seed_sample(config_path, sample, make_client, console)
+        unseeded.unlink()
     return result
+
+
+def _seed_sample(config_path: Path, name: str, make_client, console) -> list[str]:
+    """Copy the bundled sample into a new KB, or finish that; a KB with other pages is left
+    alone."""
+    from rich.markup import escape
+
+    from agent2kb import sample
+
+    cfg = config_v2.parse_v2(config_v2.read_raw(config_path), config_path)
+    try:
+        written = sample.seed(make_client(config_v2.build_profile(cfg, name))).written
+    except sample.SampleError as e:
+        console.print(
+            f"  [yellow]![/yellow] Sample not copied into '{escape(name)}': {escape(str(e))}"
+        )
+        return []
+    console.print(
+        f"  [green]✓[/green] Sample pages copied into '{escape(name)}' ({len(written)} files; "
+        "no cron jobs run on it)"
+    )
+    return written
 
 
 def _sync_writer_keys(config_path: Path, keys: dict, names: list[str]) -> list[str]:
@@ -1200,13 +1560,20 @@ def config_kbs(config_path: Path) -> list[str]:
 
 
 def run_crontab(env: Mapping[str, str], config_path: Path, out: Path) -> list[str]:
+    """Write the crontab; the sample KB (``KB_SAMPLE``) is left out, so nothing compiles,
+    lints or summarises it with an LLM."""
     kbs = config_kbs(config_path)
     if not kbs:
         raise BootstrapError(f"{config_path} has no KBs to schedule.")
+    sample = sample_name(env)
+    scheduled = [k for k in kbs if k != sample]
     digest = (env.get("KB_CRON_DIGEST") or "") in ("1", "true", "yes")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render_crontab(kbs, digest=digest))
-    return kbs
+    text = render_crontab(scheduled, digest=digest)
+    if sample in kbs:
+        text += f"# {sample}: the sample KB (KB_SAMPLE), not scheduled\n"
+    out.write_text(text)
+    return scheduled
 
 
 # ─── MCP servers ────────────────────────────────────────────────────
@@ -1320,7 +1687,7 @@ def supervise(
 
 def health_failures(report, kb: str) -> list[str]:
     """One line per failed doctor check, with its fix hint."""
-    lines = [f"Unhealthy: `a2kb -p {kb} doctor --read-only` found a problem:"]
+    lines = [f"Unhealthy: {in_text('a2kb -p {} doctor --read-only', kb)} found a problem:"]
     for c in report.checks:
         if c.status == "fail":
             hint = f" -> {c.hint}" if c.hint else ""

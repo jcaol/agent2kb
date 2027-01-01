@@ -101,14 +101,14 @@ class TestFormat:
                 "acme": {
                     "storage": {"access_key": "AK2", "secret_key": "SK2"},
                     "llm": {"provider": "ollama"},
-                    "output_language": "zh-HK",
+                    "output_language": "de",
                 }
             },
         )
         p = resolve_profile("acme", path)
         assert (p.access_key, p.secret_key) == ("AK2", "SK2")
         assert p.compile_provider.value == "ollama" and p.groq_api_key == "g1"
-        assert p.output_language == "zh-HK"
+        assert p.output_language == "de"
         assert p.bucket == "my-kb"  # shared storage still applies
 
     def test_aws_chain_allowed_in_user_level_file(self, home):

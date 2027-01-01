@@ -6,6 +6,131 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.8] - 2027-01-01
+
+Version 0.3.7 was not published; its changes are part of this release.
+
+### Added
+
+- **One-line install** for the Docker backend, `install.sh`:
+  `curl -fsSL https://raw.githubusercontent.com/jcaol/agent2kb/main/install.sh | bash`. It checks
+  git, Docker, Compose, the platform and the disk space and lists everything that is missing with
+  how to get it, downloads the release it belongs to into a folder you choose, and runs
+  `scripts/docker-setup.sh` with its questions at the terminal (`--defaults` asks nothing). In a
+  folder that already holds agent2kb it offers to update or to start; it never resets the folder,
+  never updates one with changed files, and keeps `.env` and the data. No `sudo`, HTTPS only, and
+  a download that is cut off runs nothing. It prints the source, the tag and the commit, and warns
+  when a tag holds another version than its name says. An update that was interrupted, or whose
+  build failed, is finished by running the same line again. A start always builds the image first
+  (seconds when nothing changed), so that it is of the version in the folder; for a published image
+  whose name holds no version, the script says that it cannot tell. `docs/docker.md` says what a
+  first install trusts.
+- **What next**, at the end of `scripts/docker-setup.sh` and of `a2kb setup`: the steps in order,
+  with the exact commands for the answers given (log in or add a key, check, ask the sample KB,
+  the first source, the reader, Obsidian and an agent, stop, start, update). `docker-setup.sh
+  --next` and `a2kb setup --next` show them again. `a2kb setup` prints them also when its
+  final check found a problem (its exit code is still 1 then).
+- **Browser reader in the Docker stack** (`reader` compose profile): with
+  `COMPOSE_PROFILES=reader` in `.env`, `kb-init` adds a `<kb>-reader` S3 key per KB that may
+  only read and list that KB, one sign-in (random password, PBKDF2 hash, session secret), and
+  the reader's `reader.yaml` + `reader.env` in a new `kb-reader` volume; the `reader` service
+  runs the separate agent2reader image (`A2READER_IMAGE`) with only that volume, read-only.
+  `a2kb connect reader [--show-secret]` prints its address and sign-in; `KB_READER_PORT` (default
+  8780) is its port on the host; with `DOMAIN` and the https profile
+  (`COMPOSE_PROFILES=reader,https`) Caddy serves it at `read.<DOMAIN>`; behind your own reverse
+  proxy, `KB_PUBLIC_READER_URL` is its address. With either proxy, keep the reader's own port on
+  loopback or firewalled. `bootstrap revoke|rotate --role reader` manage its keys. Off by default:
+  without the profile nothing changes, no key is added.
+- **Setup script** for the Docker backend, `scripts/docker-setup.sh`: asks for the KB names,
+  a sample KB, the LLM (an API key is read without echo and never printed), the language, the
+  browser reader and an optional domain, writes `.env` (mode 600; an existing file is kept as
+  `.env.bak-<date-time>`, and its settings that the script does not ask about are carried over)
+  and offers to run `docker compose up -d`. `--defaults` asks nothing.
+- **Sample KB**: three sources, the pages compile makes from them, two concept pages and a
+  saved answer about a fictional project (`agent2kb/sample_kb/`). `KB_SAMPLE=<name>` in the
+  Docker stack adds that KB and fills it when it is first created; it gets no cron jobs, so
+  it never uses the LLM. `a2kb bootstrap sample [kb]` copies it into any empty KB. Each page
+  carries its source's hash, so a later compile sees it as up to date.
+- **CI**: three more jobs in `.github/workflows/ci.yml`. `shell` runs shellcheck on `install.sh`
+  and the scripts in `scripts/` and `docker/`; `integration` runs `tests/integration/` against a
+  throwaway SeaweedFS (the image pinned in `docker-compose.yml`); `package` builds the wheel,
+  fails if a data file under `agent2kb/` is missing from it, and runs `a2kb --version` from a
+  clean install.
+- **docs/start-here.md**: which path to take first (local, Docker server, browser reader),
+  linked from the top of the README.
+- **Published images**: a version tag publishes `ghcr.io/jcaol/agent2kb` (amd64, arm64,
+  with provenance, a signed provenance attestation for `gh attestation verify`, and an SBOM;
+  `.github/workflows/image.yml`). `A2KB_IMAGE` in `.env` makes
+  compose pull it instead of building; unset, compose builds this checkout as before. Do not pass
+  `--build` with a published image: compose would build this checkout under the published image's
+  name.
+- **The reader's image is built when it is missing**: the `reader` service has a `build:`
+  from `A2READER_SOURCE` (a git URL with a tag, or a local checkout), so `up` does not
+  stop at "pull access denied" when neither `A2READER_IMAGE` nor `agent2reader:local` exists.
+  The setup script asks for that source when needed and leaves the reader off, saying how to
+  add it later, when there is none (`--defaults` included).
+- Images and sources live under the `jcaol` GitHub account (`ghcr.io/jcaol/agent2kb`,
+  `ghcr.io/jcaol/agent2reader`, `github.com/jcaol/agent2reader`). The setup script takes the
+  image tag from this checkout's version and offers a published image, or agent2reader's
+  repository as the source, only after the registry or the repository confirms it exists.
+  Published images are used only after a yes (the question names them, default no) and
+  never with `--defaults`, which builds here; docs/docker.md shows how to verify an image
+  and pin it by digest.
+- `a2kb bootstrap reader-password`: a new password and session secret for the reader's
+  sign-in (every device signs in again after `docker compose restart reader`).
+  `rotate --role reader` changes the S3 key, not the password.
+- **docs/reader.md**: the browser reader with agent2kb: Obsidian or the reader, the Docker
+  profile step by step, phones, what its keys may do, a new password, turning it off, running
+  it without the stack, and a table of problems and their causes. docker.md section 7
+  links to it; start-here gives the requirements and how to tell the stack started.
+- `scripts/docker-e2e.sh` tests the reader profile when `A2READER_SOURCE` or
+  `A2READER_IMAGE` is set: read-only keys per KB, private files, no admin key in the reader,
+  sign-in, both KBs listed, healthy on a changed port, no password in its log.
+
+### Changed
+
+- README leads with the one-line Docker install; the Python install follows as the second way.
+- SeaweedFS is recreated when `COMPOSE_PROFILES` changes (as it already was for `KB_NAMES`),
+  so keys added by a newly enabled profile are loaded. With the https profile only, this
+  means one SeaweedFS restart when the line is edited.
+- `bootstrap revoke|rotate` without `--role` now cover every key the KB has (including a
+  reader key); before, writer and obsidian.
+- docs: Python 3.11 or later, or the Docker image, is recommended. 3.10 still works, but it is
+  past its end of life and some dependencies publish fixes only for newer versions.
+- The per-KB language in `config/config.v2.yaml.example` is `de`, as in docs/configuration.md;
+  the table in `agent2kb/language.py` follows the order of docs/configuration.md. Every language
+  code, alias and default is as before.
+- The `zh-TW` compile prompt now uses the `zh-HK` prompt's example of a concept that exists in
+  one language only. Pages that are already compiled are not compiled again because of it.
+
+### Fixed
+
+- **`a2kb setup` stopped at its first question with typer 0.29** (an `AssertionError`), so a
+  fresh install could not be configured interactively. The storage and LLM questions no longer
+  depend on how typer handles choices; a wrong answer is named, with the valid ones, and asked
+  again.
+- `docker compose up -d` recreates the `caddy` container when a setting behind its generated
+  config changes (`DOMAIN`, `KB_NAMES`, ...). Before, it kept running with the old one.
+- `scripts/kb-cron-backup.sh` ended at once when the backup failed, so the log had no
+  "backup done (exit: N)" line. The line is now written; the exit code is the same as before.
+- `a2kb backup` no longer writes an archive when storage lists no files at all, which a
+  refused or wrongly scoped key can cause. Such an archive held nothing but its manifest,
+  yet counted towards `--keep`, so a run of failures could push every real backup out. The
+  command now exits 1 without writing or pruning; `--allow-empty` (new) writes the archive
+  anyway.
+- Retention never counts archives that hold no files towards `--keep`, and removes them
+  when it next runs (the archive just written is kept).
+- **Printed commands are safe to paste.** A KB name, path or address went into them as it was, and
+  an old-format config (a project's, written by someone else, too) accepts any name: with a KB
+  called `x; rm y`, `a2kb connect agent` printed a command that ran `rm y`. Every value in a
+  command that `a2kb` prints is now quoted for bash and zsh when it needs it, and stays on one line;
+  the path of a config file is absolute, so the command means the same file in every folder.
+  `a2kb setup`, `a2kb new` and `a2kb connect agent` name the config (`--config`) whenever it is not
+  `~/.kb/config.yaml`, also when it comes from `KB_CONFIG`, which the next shell may not have. Such
+  KBs keep working; ordinary names and absolute paths look as before. A value with a line break or
+  another invisible character gets no command, and a message says why. In the JSON for MCP clients,
+  values are escaped.
+
 ## [0.3.6] - 2026-10-21
 
 ### Changed

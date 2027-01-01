@@ -26,6 +26,7 @@ from loguru import logger
 from agent2kb import config_v2
 from agent2kb.config_v2 import ConfigError
 from agent2kb.models import KBConfig, LLMProvider, ProfileConfig
+from agent2kb.pasteable import in_text, shown
 
 USER_CONFIG_DIR = Path.home() / ".kb"
 USER_CONFIG_PATH = USER_CONFIG_DIR / "config.yaml"
@@ -640,9 +641,10 @@ def resolve_profile_detailed(
     if not profile_data:
         if pointer_target and pointer_target == profile_name:
             raise ConfigError(
-                f"{project_config_path} selects KB '{pointer_target}', but no such KB is "
-                f"defined in {user_config_path}.\n"
-                f"Run `a2kb list` to see what exists, or `a2kb new {pointer_target}` to create it."
+                f"{shown(project_config_path)} selects KB '{shown(pointer_target)}', but no such "
+                f"KB is defined in {shown(user_config_path)}.\n"
+                "Run `a2kb list` to see what exists, or "
+                f"{in_text('a2kb new {}', pointer_target)} to create it."
             )
         raise ValueError(
             f"Profile '{profile_name}' not found.\n"

@@ -300,3 +300,51 @@ class TestCommands:
 
 def test_connect_dir_default_is_the_container_path():
     assert str(bootstrap.connect_dir({})) == "/connect"
+
+
+READER_PASSWORD = "ReaderPass" + "p" * 14
+
+
+class TestReader:
+    def with_login(self, secrets):
+        path = secrets / "connect.json"
+        doc = json.loads(path.read_text())
+        doc["reader"] = {"user": "reader", "password": READER_PASSWORD}
+        path.write_text(json.dumps(doc))
+        return secrets
+
+    def test_without_the_profile_says_how_to_turn_it_on(self, secrets):
+        with pytest.raises(connect.ConnectError, match="COMPOSE_PROFILES=reader"):
+            connect.reader_settings(docker_env(secrets))
+
+    def test_password_only_with_the_flag(self, secrets):
+        s = connect.reader_settings(docker_env(self.with_login(secrets)))
+        assert s.url == "http://127.0.0.1:8780" and not s.warnings
+        hidden = connect.render_reader(s)
+        assert READER_PASSWORD not in hidden and "--show-secret" in hidden
+        assert READER_PASSWORD in connect.render_reader(s, show_secret=True)
+
+    def test_domain_gives_https(self, secrets):
+        s = connect.reader_settings(docker_env(self.with_login(secrets), DOMAIN="kb.example.com"))
+        assert s.url == "https://read.kb.example.com" and not s.warnings
+
+    def test_a_malformed_public_url_is_named_and_not_printed_as_the_address(self, secrets):
+        env = docker_env(self.with_login(secrets), KB_PUBLIC_READER_URL="read.example.com")
+        s = connect.reader_settings(env)
+        assert s.url == "http://127.0.0.1:8780"
+        assert "KB_PUBLIC_READER_URL is ignored" in s.warnings[0]
+
+    def test_plain_http_on_another_host_warns(self, secrets):
+        env = docker_env(
+            self.with_login(secrets), KB_PUBLIC_HOST="192.0.2.10", KB_READER_PORT="9000"
+        )
+        s = connect.reader_settings(env)
+        assert s.url == "http://192.0.2.10:9000"
+        assert "HTTPS" in s.warnings[0]
+
+    def test_cli(self, secrets, monkeypatch):
+        for k, v in docker_env(self.with_login(secrets)).items():
+            monkeypatch.setenv(k, v)
+        result = runner.invoke(app, ["connect", "reader"])
+        assert result.exit_code == 0, result.output
+        assert "http://127.0.0.1:8780" in result.output and READER_PASSWORD not in result.output

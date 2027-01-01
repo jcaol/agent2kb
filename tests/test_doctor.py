@@ -447,4 +447,4 @@ class TestOutputLanguageWarning:
         assert checks and checks[0].status == "warn" and "output_language" in checks[0].hint
 
     def test_explicit_language_is_quiet(self):
-        assert self._llm_checks("en") == [] and self._llm_checks("zh-HK") == []
+        assert self._llm_checks("en") == [] and self._llm_checks("de") == []

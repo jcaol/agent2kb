@@ -32,10 +32,31 @@ named volumes, no host paths mounted, no LLM login). Everything below passed in 
 | Compose files | `docker compose config -q` for the default, `https` and external-S3 variants (the Docker CLI renders them without a daemon); YAML tests |
 | Python logic | `tests/test_bootstrap.py`, `tests/test_connect.py` (mock S3, no network) |
 
+**The one-line install** ran for real in the same kind of setup (rootless podman behind a socket
+that the real `docker compose` 5.1 talks to, host network, ports moved, an override file for
+both), from a local repository instead of GitHub: a fresh install without questions (3 seconds),
+the image build (164 seconds, made with podman, because BuildKit could not start there), then a
+second run from a terminal that chose "start it" (94 seconds with the SeaweedFS download;
+`kb-init` and `kb-provision` exited 0, sample KB filled). Of the commands it then lists, these
+worked: `doctor --read-only` (its one failure was the missing login), `query` on the sample KB,
+`ingest` of the web page named in the list, and `connect obsidian` and `connect agent`. Not run: the
+logins, and so a real compile; the reader; the build and restart that an update does (the
+download part of an update ran); macOS and WSL 2. `tests/test_install_script.py` covers the
+script's own decisions with a fake `docker`, and `.github/workflows/docker-e2e.yml` runs it twice
+on a real Docker.
+
 Two limitations of that test environment, neither of which is a property of the image: the
 build needs `--security-opt seccomp=unconfined` (buildah's default filter makes Node's
 `io_uring_setup` return an invalid file descriptor), and `podman stop` does not return with
 `--pid host`, so containers were ended with `podman kill`.
+
+**The reader profile** (`COMPOSE_PROFILES=reader`) ran end to end outside containers: `a2kb
+bootstrap init` with the profile, the real SeaweedFS binary loading the generated `s3.json`
+and the real agent2reader gateway loading the generated `reader.yaml` (read-only keys per KB,
+sign-in with the generated password, both KBs listed, unknown `Host` refused, no secret in its
+log). It has **not** run in containers: the machine this was written on can no longer mount
+container filesystems. `scripts/docker-e2e.sh` covers it in containers when `A2READER_SOURCE`
+or `A2READER_IMAGE` is set; CI cannot yet, as agent2reader's repository is not public.
 
 **Only CI runs** (`scripts/docker-e2e.sh`): `docker compose up` itself (dependency order,
 `service_completed_successfully`, health checks, volume initialisation and ownership, published
